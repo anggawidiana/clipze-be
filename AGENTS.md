@@ -1,0 +1,123 @@
+# AGENTS.md
+
+This repository contains the Clipze backend. Read this file before making changes.
+
+## Project
+
+- Project: Clipze Backend (`clipze-be`).
+- Scope: Backend repository only. The frontend is maintained separately and must not be implemented in this repository.
+- Architecture source of truth: follow the approved Clipze PRD and `architecture.md`. If this file conflicts with either, stop and ask for clarification rather than choosing an interpretation.
+- Backend API and Job management: NestJS with TypeScript.
+- Database: PostgreSQL, accessed through Prisma ORM. Do not assume Prisma is already installed or configured in the current NestJS app; inspect the repository before using it.
+- Media/AI processing: a separate Python Worker process/service, planned under this backend repository. The `worker/` directory and its implementation may not exist yet.
+- Job queue: in-memory queue managed by NestJS; process jobs sequentially for the MVP.
+- File storage: shared local filesystem under `data/jobs/<job-id>`.
+- Worker communication: internal HTTP between NestJS and the Python Worker. Internal endpoints are not public frontend APIs.
+- MVP pipeline integrations: yt-dlp, Whisper, local Ollama, FFmpeg/ffprobe.
+- Do not introduce Redis, BullMQ, object storage, subtitles, a video editor, heuristic AI fallback, or user-configurable clip count into the MVP unless the PRD is explicitly revised.
+
+## Repository structure and boundaries
+
+- `nestjs/`: NestJS application. Its `package.json` is the source of truth for currently available npm scripts and dependencies.
+- `worker/`: planned Python Worker location. Inspect the actual repository before assuming this directory or its tooling exists.
+- `data/jobs/<job-id>/`: runtime job files. Treat generated media and job data as runtime artifacts, not source code.
+- Keep NestJS responsible for public REST endpoints, request validation, Job lifecycle and metadata, queue management, and serving preview/download responses.
+- Keep media/AI pipeline execution in the separate Python Worker. Do not move that work into NestJS or make the frontend call the Worker directly.
+- NestJS and Worker share the job filesystem. Do not send whole video files between services as HTTP payloads; pass job information and file paths according to the agreed internal contract.
+- Do not add unrelated applications, services, tables, or infrastructure without approval.
+
+## Commands
+
+Run NestJS commands from the `nestjs/` directory. These commands are taken from the current `nestjs/package.json`.
+
+| Task | Command |
+| --- | --- |
+| Install NestJS dependencies | `cd nestjs && npm install` |
+| Dev server | `cd nestjs && npm run start:dev` |
+| Build | `cd nestjs && npm run build` |
+| Start production build | `cd nestjs && npm run start:prod` |
+| Test | `cd nestjs && npm run test` |
+| Watch tests | `cd nestjs && npm run test:watch` |
+| E2E test | `cd nestjs && npm run test:e2e` |
+| Test coverage | `cd nestjs && npm run test:cov` |
+| Lint | `cd nestjs && npm run lint` |
+| Format source and test files | `cd nestjs && npm run format` |
+
+- The NestJS project currently uses npm, Vitest, Oxlint, and Prettier.
+- There is no `typecheck` script in the current `nestjs/package.json`. Do not invent or document `npm run typecheck`.
+- Python Worker install, run, lint, and test commands have not yet been established. Inspect its actual configuration when it exists; do not invent commands or add tooling without approval.
+- Do not assume root-level npm scripts exist.
+
+## Product and architecture rules
+
+- One submitted source video corresponds to one Job. In the MVP, a Job also represents the item shown in My Projects; do not create a separate Project model without an approved requirement.
+- A Job may produce zero or more Clips. Each Clip belongs to exactly one Job.
+- Job statuses: `queued`, `running`, `done`, `error`.
+- Job stages: `prepare`, `transcribe`, `analyze`, `render`, `done`.
+- Job progress is a percentage from 0 to 100.
+- Clip score is on a 1–10 scale. The initial minimum score threshold is 7/10; keep configurable values aligned with the PRD and do not silently change the threshold.
+- Supported input types are uploaded video and public video URL.
+- Processing options and validation must follow the PRD. Do not add a clip-count input.
+- Transcription uses Whisper and includes word-level timestamps.
+- Moment selection uses a local LLM through Ollama. Do not add cloud AI providers or heuristic fallback as an automatic alternative.
+- Rendering uses FFmpeg/ffprobe and produces H.264/AAC output according to the selected aspect ratio and duration options.
+- The MVP does not generate subtitles and does not provide a video editor.
+- The API is the source of truth for Job state. The frontend obtains state from NestJS, including through polling; it must not communicate with the Worker directly.
+- NestJS serves clip preview and download endpoints. Generate stream/download URLs through the API; do not expose filesystem paths to the frontend.
+- Store Job and Clip metadata in PostgreSQL through Prisma. Store video and generated media files on the local shared filesystem, not in the database.
+- Follow the agreed retention behavior and environment configuration in the PRD/architecture. Do not invent defaults for unresolved retention or cleanup behavior.
+
+## Code style and implementation
+
+- Follow the existing TypeScript, NestJS, and module conventions in neighbouring files.
+- Keep TypeScript types explicit. Do not use `any` unless there is a specific, documented reason.
+- Keep controllers focused on HTTP concerns; put business logic in the appropriate service/provider.
+- Validate and normalize external input at API boundaries using the validation approach already present in the repository.
+- Handle expected failures with clear, user-facing Indonesian error messages where the PRD requires them. Never expose stack traces, secrets, internal paths, or raw implementation details in public API responses.
+- Keep internal Worker endpoints separate from public API endpoints. Do not expose internal callbacks or dispatch endpoints to the frontend.
+- Do not assume the Worker communication payload, authentication mechanism, retry policy, timeout, or exact endpoint paths unless they are already defined in the current implementation or approved architecture.
+- Read configuration from environment variables. Never hardcode secrets, credentials, machine-specific paths, or private URLs.
+- Do not silently add dependencies. Ask first and explain why an existing dependency or standard-library option is insufficient.
+- Do not change API contracts, database schema, Job state transitions, filesystem layout, or processing behavior without checking the PRD and `architecture.md`.
+- Keep changes focused and reviewable. Do not refactor unrelated code while implementing a feature or fixing a bug.
+- Follow naming conventions already used by the project.
+
+## Data, files, and generated artifacts
+
+- Do not store binary video files in PostgreSQL.
+- Use the Job directory under `data/jobs/<job-id>` for source and generated files, following the agreed file layout.
+- Keep filesystem paths internal to the backend/Worker. API responses should expose API URLs or other approved public metadata, not local paths.
+- Treat `transcript.json` and rendered media as generated job artifacts, not hand-maintained source files.
+- Do not delete or overwrite user/job data as part of unrelated development tasks.
+- Do not modify already-applied database migrations. If a schema change is needed, explain the reason and migration impact before proceeding.
+- Do not edit generated Prisma client files or other generated output manually.
+
+## Boundaries
+
+Do not change these without a human deciding first.
+
+- Product scope or acceptance criteria in the PRD.
+- The architecture decisions documented in `architecture.md`, including the in-memory sequential queue, separate Python Worker, internal HTTP communication, and shared local filesystem.
+- Public API request/response contracts.
+- Job statuses, stages, lifecycle semantics, or Clip scoring rules.
+- Database schema design or already-applied migrations.
+- Worker-to-NestJS communication contract, including endpoint paths, payloads, authentication, timeout, and retry behavior when not already specified.
+- Environment variable names/defaults when they affect documented deployment or processing behavior.
+- Dependency additions, infrastructure services, and package-manager changes.
+- Files in `node_modules/`, build output, generated clients, or runtime job-data directories.
+
+## Testing
+
+- NestJS unit/integration tests use Vitest; E2E tests use the configured `vitest.config.e2e.ts`.
+- Run the relevant tests and lint command before declaring a NestJS change complete.
+- Add or update tests for new behavior, especially Job lifecycle, validation, queue behavior, Worker callbacks, file handling, and error handling.
+- Test failure is a blocker. Fix the cause; do not skip, weaken, or delete tests merely to make the suite pass.
+- Do not claim Python Worker tests were run until a Worker test setup exists and the tests have actually been executed.
+- For changes spanning NestJS and Worker, verify both sides of the agreed communication contract and the end-to-end Job flow where the available test setup permits it.
+
+## Git workflow
+
+- Use Conventional Commits: `feat:`, `fix:`, `chore:`, `docs:`, and other appropriate Conventional Commit types.
+- Keep one logical change per commit. Do not bundle unrelated refactors with a feature or bug fix.
+- Do not commit directly to the default branch unless explicitly instructed.
+- Do not commit secrets, `.env` files, generated media, runtime job data, or local environment artifacts.

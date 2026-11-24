@@ -1,0 +1,364 @@
+# Architecture Overview
+
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
+
+Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
+
+## 1. Project Structure
+
+Repository `clipze-be` menampung dua komponen backend: aplikasi NestJS dan Python Worker. Struktur NestJS di bawah mencerminkan struktur proyek yang sudah ada; folder Worker merupakan komponen yang direncanakan PRD dan belum ada pada struktur saat ini.
+
+```text
+clipze-be/
+├── nestjs/                         # NestJS API dan pengelolaan Job
+│   ├── src/                         # Source code aplikasi NestJS
+│   ├── test/                        # End-to-end tests
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── nest-cli.json
+│   ├── tsconfig.json
+│   ├── tsconfig.build.json
+│   └── vitest.config.ts
+├── worker/                          # Python Worker (direncanakan; belum ada saat ini)
+│   └── Struktur internal belum ditentukan
+├── data/                            # Lokasi file runtime (dapat diatur melalui DATA_DIR)
+│   └── jobs/
+│       └── <job-id>/
+│           ├── source.*             # File sumber; dihapus setelah render selesai
+│           ├── transcript.json
+│           └── file klip hasil render
+├── .gitignore
+└── README.md
+```
+
+Catatan:
+- `nestjs/` adalah aplikasi NestJS yang sudah ada di repository.
+- `worker/` direncanakan sebagai proses/service Python terpisah. Struktur internal finalnya belum ditentukan.
+- `data/jobs/<job-id>` adalah pola direktori file runtime. Lokasi root data dikonfigurasi melalui `DATA_DIR`; nilai bawaan final mengikuti implementasi.
+- Direktori Job tidak dihapus otomatis (lihat bagian 6, Cleanup & Retention).
+- Frontend tidak berada di repository ini.
+- Folder `common/`, `scripts/`, konfigurasi CI/CD, dan Dockerfile belum dinyatakan sebagai bagian struktur yang diputuskan.
+
+## 2. High-Level System Diagram
+
+NestJS menjadi satu-satunya backend yang berkomunikasi dengan frontend. Python Worker tidak dipanggil langsung oleh frontend. NestJS mengelola metadata Job, antrean in-memory, dan komunikasi internal dengan Worker. Tidak ada login/register; seluruh Job berada dalam satu ruang yang sama tanpa pemisahan berdasarkan user.
+
+```text
+[React Frontend - repository terpisah]
+                 |
+                 | HTTP API
+                 v
+        [NestJS API / Job Manager]
+           |              |
+           |              +----------------------+
+           |                                     |
+           v                                     v
+   [PostgreSQL]                       [In-memory Queue]
+   Job & Clip metadata                           |
+                                                 | Internal HTTP
+                                                 v
+                                       [Python Worker]
+                                         |    |    |    |
+                                         |    |    |    +--> [yt-dlp]
+                                         |    |    +-------> [FFmpeg / ffprobe]
+                                         |    +------------> [Whisper]
+                                         +-----------------> [Ollama]
+                                                 |
+                                                 | Read/write files
+                                                 v
+                                     [Shared Local Filesystem]
+                                         data/jobs/<job-id>
+```
+
+### Endpoint API publik (frontend ke NestJS)
+
+| Endpoint | Fungsi |
+| --- | --- |
+| `POST /api/jobs` | Membuat Job baru dari file video (`multipart/form-data`) atau URL video beserta opsi. Juga digunakan untuk retry (lihat Alur retry). |
+| `GET /api/jobs` | Mengambil daftar seluruh Job untuk halaman My Projects. |
+| `GET /api/jobs/{id}` | Mengambil status, progress, dan hasil satu Job. Digunakan frontend untuk polling. |
+| Stream, unduhan satu klip, dan unduhan ZIP | Akses file hasil render yang disediakan NestJS. Path dan bentuk endpoint final mengikuti implementasi. |
+
+Detail `GET /api/jobs` (pagination, urutan, filter, dan field respons) belum ditetapkan.
+
+### Alur pemrosesan
+
+1. React mengirim file video (`multipart/form-data`) atau URL video beserta opsi ke `POST /api/jobs`.
+2. NestJS memvalidasi input, membuat Job ID 12 karakter heksadesimal, menyimpan metadata Job di PostgreSQL, dan menyimpan file upload ke direktori Job bila input berupa file.
+3. NestJS memasukkan Job ke antrean in-memory. Antrean memproses satu Job pada satu waktu.
+4. NestJS memberikan instruksi pemrosesan kepada Python Worker melalui komunikasi internal HTTP. Kontrak endpoint, payload, dan autentikasi internal masih perlu ditetapkan.
+5. Python Worker menjalankan pipeline: mengunduh sumber dengan yt-dlp bila input berupa URL, mentranskripsi dengan Whisper, memilih momen menggunakan Ollama, lalu merender klip dengan FFmpeg.
+6. Worker membaca dan menulis file melalui local filesystem bersama pada `data/jobs/<job-id>`. Video tidak perlu dikirim sebagai payload HTTP antarlayanan.
+7. Worker mengirim pembaruan status, progress, dan hasil kepada NestJS melalui internal HTTP. NestJS memperbarui metadata Job dan Clip di PostgreSQL.
+8. React melakukan polling `GET /api/jobs/{id}` untuk mengambil status dan hasil. NestJS menyediakan stream, unduhan satu klip, dan unduhan ZIP.
+
+### Alur My Projects
+
+React memanggil `GET /api/jobs` untuk menampilkan seluruh Job yang tersimpan, dan membuka detail satu Job melalui `GET /api/jobs/{id}`. Karena tidak ada pemisahan berdasarkan user, daftar ini memuat semua Job di instalasi tersebut. Karena Job tidak dihapus otomatis, Job lama tetap muncul pada daftar.
+
+### Alur retry
+
+Retry tidak mengulang Job yang gagal. Retry membuat Job baru melalui `POST /api/jobs` dengan alur pemrosesan yang sama seperti di atas. Job lama yang gagal tetap tersimpan apa adanya dan tidak diubah. Bentuk payload retry dan hubungan antara Job lama dengan Job baru belum ditetapkan (lihat bagian 9).
+
+## 3. Core Components
+
+### 3.1. Frontend
+
+**Name:** React Frontend (repository terpisah)
+
+**Description:** Antarmuka pengguna untuk mengirim video atau URL, memilih opsi pemrosesan, memantau progress Job, melihat preview klip, dan mengunduh hasil. Frontend juga menampilkan daftar Job pada halaman My Projects (melalui `GET /api/jobs`) dan menyediakan aksi retry yang mengirim `POST /api/jobs` untuk membuat Job baru. Frontend berkomunikasi dengan NestJS melalui HTTP API dan tidak berkomunikasi langsung dengan Python Worker. Tidak ada halaman login atau register.
+
+**Technologies:** React.
+
+**Deployment:** Tidak ditentukan dalam PRD.
+
+### 3.2. Backend Services
+
+#### 3.2.1. NestJS API & Job Manager
+
+**Name:** NestJS API & Job Manager
+
+**Description:** Backend utama yang menerima request dari frontend, memvalidasi input, membuat dan menyimpan metadata Job, mengelola antrean in-memory secara berurutan, mengirim instruksi kepada Python Worker, menerima update status/progress/hasil dari Worker, dan menyediakan endpoint daftar Job (`GET /api/jobs`), endpoint status (`GET /api/jobs/{id}`), serta akses file hasil. NestJS merupakan source of truth untuk lifecycle Job. Metadata Job dan Clip disimpan di PostgreSQL melalui Prisma. NestJS juga menangani stream dan download file hasil dari local filesystem. NestJS tidak melakukan autentikasi pengguna dan tidak menyaring Job berdasarkan user. Retry diperlakukan sebagai pembuatan Job baru melalui `POST /api/jobs`, bukan sebagai operasi khusus pada Job lama.
+
+**Technologies:** Node.js, NestJS, TypeScript, Prisma, PostgreSQL.
+
+**Deployment:** Berjalan sebagai proses/service backend. Target host dan metode deployment belum ditentukan dalam PRD.
+
+#### 3.2.2. Python Worker
+
+**Name:** Python Worker
+
+**Description:** Proses/service terpisah yang menjalankan pipeline pemrosesan media dan AI untuk sebuah Job. Worker menerima Job ID, lokasi file sumber, dan opsi pemrosesan dari NestJS melalui mekanisme internal HTTP yang kontrak finalnya masih perlu ditetapkan. Worker mengakses direktori file bersama, menghasilkan transkrip dan video klip, lalu melaporkan status, progress, dan hasil ke NestJS melalui internal HTTP. Worker tidak menjadi API publik bagi frontend.
+
+**Technologies:** Python, Whisper untuk transkripsi dengan timestamp per kata, Ollama untuk analisis LLM lokal, FFmpeg/ffprobe untuk pemrosesan dan pemeriksaan video, serta yt-dlp untuk mengunduh video dari URL publik.
+
+**Deployment:** Berjalan sebagai proses/service terpisah dari NestJS. Detail process manager, container, dan target host belum ditentukan dalam PRD.
+
+#### 3.2.3. Job Queue
+
+**Name:** In-memory Job Queue
+
+**Description:** Antrean sederhana yang dikelola oleh NestJS untuk menahan Job yang menunggu diproses. MVP memproses satu Job pada satu waktu. Antrean bersifat in-memory dan bukan penyimpanan persisten. Jika server restart, antrean tidak otomatis dipulihkan. Metadata Job tetap tersimpan di PostgreSQL, tetapi kebijakan untuk Job berstatus `queued` atau `running` yang terputus saat restart masih menjadi open question.
+
+**Technologies:** In-memory queue di dalam aplikasi NestJS. Library khusus tidak ditetapkan dalam PRD.
+
+**Deployment:** Berjalan di dalam proses NestJS; bukan service terpisah.
+
+## 4. Data Stores
+
+### 4.1. Primary Metadata Database
+
+**Name:** Clipze Metadata Database
+
+**Type:** PostgreSQL, diakses melalui Prisma ORM.
+
+**Purpose:** Menyimpan metadata Job dan Clip secara persisten. Database tidak digunakan untuk menyimpan binary video/audio; file media disimpan di local filesystem.
+
+**Key Schemas/Collections:**
+- **Job:** identitas Job (ID 12 karakter heksadesimal), input type, informasi sumber, judul dan thumbnail, status, stage, progress, engine, opsi durasi/bahasa/aspect ratio, pesan error, serta timestamp lifecycle. Job tidak memiliki relasi ke user karena tidak ada akun pengguna.
+- **Clip:** identitas Clip, relasi `jobId`, urutan, judul, alasan, skor, waktu mulai dan akhir, nama file, serta timestamp pembuatan.
+
+Relasi utama: satu Job memiliki nol atau lebih Clip. Setiap Clip terhubung ke tepat satu Job melalui `Clip.jobId`.
+
+Catatan:
+- Nama tabel dan tipe kolom final mengikuti Prisma schema saat implementasi.
+- `stream_url` dan `download_url` dibentuk oleh API; keduanya bukan path file yang harus disimpan sebagai metadata.
+- Metadata Job dan Clip tidak dihapus otomatis dan tetap tersimpan meskipun antrean in-memory hilang saat restart.
+- Retry menghasilkan baris Job baru. Apakah Job baru menyimpan referensi ke Job asal belum ditentukan.
+
+### 4.2. Local Filesystem
+
+**Name:** Job File Storage
+
+**Type:** Local filesystem.
+
+**Purpose:** Menyimpan file sumber sementara, transkrip, thumbnail, dan MP4 hasil render untuk setiap Job. Direktori Job menggunakan pola `data/jobs/<job-id>`.
+
+**Key Files:**
+- `source.*`: file video sumber; dihapus setelah proses render selesai.
+- `transcript.json`: hasil transkripsi.
+- File thumbnail: digunakan untuk representasi Job; detail nama/path final belum ditentukan.
+- File MP4 hasil render: disimpan pada direktori Job dan tidak dihapus otomatis.
+
+Path yang disimpan sebagai metadata, bila diperlukan, sebaiknya relatif terhadap direktori data dan tidak bergantung pada absolute path mesin tertentu. API menyediakan akses file kepada frontend sehingga frontend tidak perlu mengetahui path filesystem.
+
+### 4.3. Job Queue Storage
+
+**Name:** In-memory Queue
+
+**Type:** In-memory data structure di dalam NestJS.
+
+**Purpose:** Menampung Job yang menunggu diproses dan mengatur pemrosesan satu per satu.
+
+**Persistence:** Tidak persisten. Redis, BullMQ, dan message broker lain tidak digunakan pada MVP.
+
+## 5. External Integrations / APIs
+
+Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clipze, bukan layanan cloud eksternal yang diwajibkan oleh PRD.
+
+### 5.1. Whisper
+
+**Purpose:** Mengubah audio video menjadi transkrip dengan timestamp per kata.
+
+**Integration Method:** Dipanggil oleh Python Worker. Model dikonfigurasi melalui `WHISPER_MODEL`; `small` menjadi acuan target kecepatan, sedangkan `medium` atau `large-v3` merupakan opsi bila diperlukan. `WHISPER_COMPUTE` juga tercantum sebagai environment variable.
+
+### 5.2. Ollama
+
+**Purpose:** Menjalankan LLM lokal untuk menganalisis transkrip dan memilih momen berpotensi viral. Ollama merupakan satu-satunya mesin analisis AI pada scope MVP; fallback heuristik dan LLM non-lokal berada di luar scope.
+
+**Integration Method:** Python Worker berkomunikasi dengan server Ollama lokal. Server harus berjalan dan model yang dibutuhkan harus tersedia.
+
+### 5.3. FFmpeg / ffprobe
+
+**Purpose:** Merender klip video ke format H.264/AAC dengan loudnorm serta memeriksa hasil render.
+
+**Integration Method:** Dipanggil oleh Python Worker sebagai tool/proses lokal.
+
+### 5.4. yt-dlp
+
+**Purpose:** Mengunduh video dari URL publik berprotokol HTTP/HTTPS, misalnya YouTube.
+
+**Integration Method:** Dipanggil oleh Python Worker sebagai tool/proses lokal.
+
+### 5.5. Internal NestJS–Worker HTTP
+
+**Purpose:** Komunikasi service-to-service untuk mengirim instruksi pemrosesan dari NestJS ke Worker dan mengirim update status/progress/hasil dari Worker ke NestJS.
+
+**Integration Method:** Internal HTTP. Path endpoint, autentikasi internal, timeout, dan format payload final belum ditetapkan dan harus diputuskan saat implementasi.
+
+## 6. Deployment & Infrastructure
+
+**Cloud Provider:** Tidak ditentukan. PRD menyebut aplikasi dijalankan dan dirawat oleh pemilik di komputernya sendiri.
+
+**Key Services Used:**
+- NestJS API / Job Manager.
+- Python Worker sebagai proses/service terpisah.
+- PostgreSQL untuk metadata Job dan Clip.
+- Local filesystem untuk file Job.
+- Ollama lokal serta tool lokal Whisper, FFmpeg/ffprobe, dan yt-dlp.
+
+**Runtime Topology:** NestJS dan Python Worker berjalan sebagai proses/service terpisah dan perlu dapat mengakses direktori file Job yang sama. Detail apakah keduanya dijalankan langsung di host atau menggunakan container belum ditentukan dalam PRD.
+
+**CI/CD Pipeline:** Belum ditentukan.
+
+**Monitoring & Logging:** Belum ditentukan secara spesifik. PRD mensyaratkan kegagalan Job memiliki pesan yang jelas dan error Job tidak membuat server berhenti. Implementasi logging dan monitoring perlu ditetapkan.
+
+**Configuration:** Environment variable yang disebut dalam PRD meliputi:
+- `MAX_UPLOAD_MB`
+- `MAX_VIDEO_MINUTES`
+- `LLM_BACKEND`
+- `WHISPER_MODEL`
+- `WHISPER_COMPUTE`
+- `LLM_CHUNK_CHARS`
+- `LLM_NUM_CTX`
+- `DATA_DIR`
+
+`JOB_TTL_HOURS` tidak lagi menjadi bagian konfigurasi MVP karena Job dan hasilnya tidak dihapus otomatis.
+
+Nilai bawaan dan pembagian variabel yang dibaca oleh NestJS atau Python Worker harus mengikuti konfigurasi aktual dan didokumentasikan di README. Untuk MVP, analisis harus menggunakan Ollama; mode `auto` yang dapat mengaktifkan fallback heuristik tidak digunakan.
+
+**Cleanup & Retention:**
+- Job (metadata di PostgreSQL) beserta file hasilnya di `data/jobs/<job-id>` tidak dihapus otomatis. Tidak ada pembersihan berdasarkan TTL dan tidak ada pembersihan saat server dinyalakan.
+- File sumber (`source.*`) tetap dihapus setelah render selesai.
+- Konsekuensinya, penggunaan disk bertambah seiring jumlah Job. Mekanisme penghapusan manual oleh pengguna belum diputuskan dan tidak diasumsikan ada.
+
+## 7. Security Considerations
+
+PRD belum menetapkan mekanisme keamanan secara lengkap. Hal-hal berikut merupakan kebutuhan yang diketahui dan area yang masih perlu diputuskan, bukan klaim bahwa mekanismenya sudah diterapkan.
+
+**Authentication:** Tidak ada login/register. Aplikasi tidak memiliki akun pengguna dan API tidak mengautentikasi pemanggil.
+
+**Authorization:** Tidak ada pemisahan Job berdasarkan user. Siapa pun yang dapat mengakses API melihat semua Job melalui `GET /api/jobs` dan dapat mengakses stream/unduhan klip dari Job mana pun. Hal ini sejalan dengan model aplikasi yang dijalankan pemilik di komputernya sendiri; bila API dapat dijangkau dari luar mesin tersebut, akses perlu dibatasi di tingkat jaringan atau infrastruktur (belum ditentukan).
+
+**Service-to-Service Security:** Endpoint internal NestJS–Worker perlu memiliki mekanisme autentikasi internal. Jenis mekanisme dan pengelolaan secret belum diputuskan.
+
+**Data Encryption:** Kebijakan enkripsi saat transit dan saat tersimpan belum ditentukan. Detail TLS untuk komunikasi internal maupun akses frontend juga belum ditentukan.
+
+**Input Validation:**
+- Validasi file dan format input.
+- URL sumber harus menggunakan HTTP/HTTPS.
+- Validasi opsi durasi, bahasa, dan aspect ratio.
+- Batas ukuran upload menggunakan `MAX_UPLOAD_MB`.
+- Batas durasi video menggunakan `MAX_VIDEO_MINUTES`.
+- Request retry melalui `POST /api/jobs` divalidasi dengan aturan yang sama seperti Job baru.
+
+**File & Resource Safety:**
+- File sumber dan hasil dipisahkan berdasarkan direktori Job.
+- Path file yang diakses melalui API harus ditentukan oleh backend, bukan berasal dari path arbitrer yang dikirim pengguna.
+- Karena tidak ada pembersihan otomatis, pertumbuhan penggunaan disk perlu dipantau secara operasional.
+- Batas pemrosesan satu Job pada satu waktu membantu membatasi penggunaan resource pada MVP.
+
+Detail implementasi perlindungan path traversal, pembatasan akses jaringan saat mengambil URL, validasi file berdasarkan konten, dan hardening proses Worker belum dijelaskan dalam PRD dan perlu ditetapkan saat implementasi.
+
+## 8. Development & Testing Environment
+
+**Local Setup Instructions:** Ikuti README repository `clipze-be`. README perlu menjelaskan cara menjalankan PostgreSQL, NestJS, Python Worker, serta dependency lokal yang diperlukan (Whisper, Ollama beserta model, FFmpeg/ffprobe, dan yt-dlp). Perintah setup final belum dicantumkan di PRD.
+
+**Testing Frameworks:**
+- NestJS: konfigurasi proyek saat ini mencakup Vitest (`vitest.config.ts` dan `vitest.config.e2e.ts`).
+- Python Worker: PRD menyebut pytest untuk otomatisasi pengujian Worker/pipeline.
+
+**Code Quality Tools:**
+- NestJS repository saat ini memiliki konfigurasi Oxlint (`oxlint.json`) dan Prettier (`.prettierrc`).
+- Tool lint/format untuk Python Worker belum ditentukan dalam PRD.
+
+**Testing Approach:**
+- Test backend otomatis dengan Whisper dan Python Worker yang dimock bila sesuai.
+- Test integrasi Prisma/PostgreSQL.
+- Test endpoint `GET /api/jobs` (daftar Job) dan alur retry sebagai Job baru melalui `POST /api/jobs`.
+- Gunakan video sintetis dari FFmpeg untuk test yang dapat diotomatisasi.
+- Gunakan ffprobe/FFmpeg untuk pemeriksaan semi-otomatis file hasil render.
+- Uji manual dengan set minimal 10 video nyata, termasuk variasi podcast, wawancara, tutorial, bahasa Indonesia/Inggris, dan durasi 5–60 menit.
+- Uji integrasi mencakup upload, URL/yt-dlp, transkripsi Whisper, analisis Ollama sungguhan, rendering, preview, download satuan, download ZIP, My Projects, dan retry.
+
+## 9. Future Considerations / Roadmap
+
+Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan. Ini bukan komitmen implementasi yang sudah dijadwalkan.
+
+1. **Worker communication contract:** Tetapkan endpoint internal, payload, autentikasi service-to-service, timeout, dan format progress/error antara NestJS dan Python Worker.
+2. **Restart recovery:** Tentukan perlakuan Job `queued` atau `running` ketika NestJS atau Worker restart. Antrean persisten tidak termasuk scope MVP.
+3. **Job list API (`GET /api/jobs`):** Tetapkan field respons, urutan default, serta kebutuhan pagination atau filter. Karena Job tidak dihapus otomatis, daftar akan terus bertambah.
+4. **Retry semantics:** Tetapkan data apa yang dikirim saat retry (khususnya untuk input file upload, karena `source.*` dihapus setelah render selesai), serta apakah Job baru menyimpan referensi ke Job asal.
+5. **Disk growth & manual deletion:** Job dan hasilnya tidak dihapus otomatis, sehingga penggunaan disk terus bertambah. Tentukan apakah dan bagaimana pengguna dapat menghapus Job secara manual, serta menjaga konsistensi penghapusan direktori Job dan metadata PostgreSQL bila fitur itu ditambahkan.
+6. **LLM failure handling:** Tetapkan perilaku ketika respons Ollama rusak atau seluruh item hasil analisis tidak valid. Fallback heuristik tidak termasuk scope MVP.
+7. **Aspect-ratio conversion:** Tetapkan metode penyesuaian rasio sumber ke rasio output, termasuk padding/crop otomatis, penjagaan konten penting, dan resolusi output.
+8. **Quality threshold calibration:** Ambang awal skor klip adalah 7/10 dan dapat diatur melalui environment variable. Nilai final dikalibrasi berdasarkan pengujian pada video nyata.
+9. **Performance calibration:** Kalibrasi batas upload, durasi video, model Whisper, dan target waktu proses berdasarkan perangkat pengguna.
+10. **Persistent queue:** Antrean persisten seperti Redis/BullMQ tetap di luar scope MVP dan hanya perlu dipertimbangkan jika kebutuhan arsitektur berubah.
+11. **Operational observability and deployment:** Strategi logging, monitoring, process supervision, containerization, dan CI/CD belum ditentukan.
+12. **Authentication & per-user separation (di luar scope MVP):** Login/register dan pemisahan Job berdasarkan user tidak dikerjakan di MVP. Bila kelak dibutuhkan, Job perlu relasi ke user dan `GET /api/jobs` perlu disaring berdasarkan user.
+
+## 10. Project Identification
+
+**Project Name:** Clipze - Backend
+
+**Repository Name:** `clipze-be`
+
+**Repository URL:** https://github.com/anggawidiana/clipze-be
+
+**Primary Contact/Team:** Tidak tercantum dalam PRD.
+
+**Date of Last Update:** 2026-11-24
+
+## 11. Glossary / Acronyms
+
+| Term | Definition |
+| --- | --- |
+| API | Application Programming Interface; antarmuka HTTP yang digunakan frontend untuk berkomunikasi dengan NestJS. |
+| Job | Satu permintaan pemrosesan video. Dalam MVP, satu video submission direpresentasikan oleh satu Job. Job tidak dimiliki user tertentu dan tidak dihapus otomatis. |
+| Clip | Potongan video hasil pemrosesan sebuah Job. Satu Job dapat menghasilkan nol atau lebih Clip. |
+| Job Manager | Bagian NestJS yang membuat Job, mengelola lifecycle dan antrean, serta menyimpan metadata. |
+| My Projects | Halaman frontend yang menampilkan daftar seluruh Job, diambil melalui `GET /api/jobs`. |
+| Retry | Pengiriman ulang input yang sama melalui `POST /api/jobs` yang membuat Job baru. Job lama yang gagal tidak diubah. |
+| Worker | Proses Python terpisah yang menjalankan pipeline media dan AI. |
+| Queue | Antrean Job yang menunggu diproses. Pada MVP, antrean berada di memori NestJS dan diproses satu per satu. |
+| Stage | Tahap pemrosesan Job: `prepare`, `transcribe`, `analyze`, `render`, dan `done`. |
+| Progress | Persentase kemajuan pemrosesan Job dari 0 sampai 100. |
+| Whisper | Model/tool transkripsi yang menghasilkan teks beserta timestamp per kata. |
+| Ollama | Runtime lokal untuk menjalankan LLM yang digunakan dalam analisis dan pemilihan momen. |
+| FFmpeg | Tool pemrosesan media yang digunakan untuk merender klip video. |
+| ffprobe | Tool untuk memeriksa informasi teknis file media dan hasil render. |
+| yt-dlp | Tool untuk mengunduh video dari URL publik yang didukung. |
+| Prisma | ORM yang digunakan NestJS untuk mengakses PostgreSQL. |
+| `data/jobs/<job-id>` | Direktori local filesystem untuk menyimpan file yang terkait dengan satu Job. |
+| MVP | Minimum Viable Product; cakupan minimum Clipze yang ditetapkan dalam PRD. |
