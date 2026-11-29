@@ -1,13 +1,21 @@
 services:
   db:
     image: postgres:18
-    container_name: postgres-dev
+    container_name: clipze-postgres
+    restart: unless-stopped
     environment:
-      POSTGRES_PASSWORD: mysecretpassword
+      POSTGRES_USER: clipze
+      POSTGRES_PASSWORD: clipze
+      POSTGRES_DB: clipze
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clipze -d clipze"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   postgres_data:

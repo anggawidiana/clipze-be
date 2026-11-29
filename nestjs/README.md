@@ -31,6 +31,37 @@
 $ npm install
 ```
 
+## Database setup (PostgreSQL + Prisma 7)
+
+Local PostgreSQL runs in Docker through the compose file at the repository root:
+
+```bash
+# from the repository root
+$ docker compose up -d db
+```
+
+Create the environment file and make sure `DATABASE_URL` matches the container
+credentials:
+
+```bash
+$ cp .env.example .env
+```
+
+Apply the migrations and generate the Prisma Client. The client is generated
+into `src/generated/prisma` and is not committed:
+
+```bash
+$ npm run prisma:migrate
+$ npm run prisma:generate
+```
+
+| Command | Description |
+| --- | --- |
+| `npm run prisma:migrate` | Create and apply a migration in development |
+| `npm run prisma:deploy` | Apply existing migrations |
+| `npm run prisma:generate` | Regenerate the Prisma Client |
+| `npm run prisma:studio` | Open Prisma Studio |
+
 ## Compile and run the project
 
 ```bash
