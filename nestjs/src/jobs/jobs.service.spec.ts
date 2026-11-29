@@ -40,7 +40,6 @@ interface PrismaMock {
     count: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
   };
-  clip: { findFirst: ReturnType<typeof vi.fn> };
   $transaction: ReturnType<typeof vi.fn>;
 }
 
@@ -63,7 +62,6 @@ describe('JobsService', () => {
         count: vi.fn(),
         findMany: vi.fn(),
       },
-      clip: { findFirst: vi.fn() },
       $transaction: vi.fn(async (operations: Promise<unknown>[]) =>
         Promise.all(operations),
       ),
@@ -228,21 +226,6 @@ describe('JobsService', () => {
         limit: 20,
         total: 3,
         totalPages: 1,
-      });
-    });
-  });
-
-  describe('findClip', () => {
-    it('returns 404 when the clip does not belong to the job', async () => {
-      prisma.clip.findFirst.mockResolvedValue(null);
-
-      const error = await service
-        .findClip(JOB_ID, '00000000-0000-0000-0000-000000000000')
-        .catch((caught: unknown) => caught);
-
-      expect(error).toBeInstanceOf(NotFoundException);
-      expect((error as NotFoundException).getResponse()).toMatchObject({
-        code: 'CLIP_NOT_FOUND',
       });
     });
   });

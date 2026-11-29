@@ -2,13 +2,10 @@ import {
   Body,
   Controller,
   Get,
-  HttpException,
-  HttpStatus,
   Logger,
   Param,
   Post,
   Query,
-  Req,
   Res,
   StreamableFile,
   UploadedFile,
@@ -16,27 +13,20 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ZipArchive } from 'archiver';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { createReadStream } from 'node:fs';
 import { extname } from 'node:path';
 import { ApiResult } from '../common/api-result.js';
 import { SkipResponseWrap } from '../common/decorators/skip-response-wrap.decorator.js';
+import { contentDisposition } from '../common/http/content-disposition.js';
 import { CreateJobDto } from './dto/create-job.dto.js';
 import { JobListQueryDto } from './dto/job-list-query.dto.js';
-import {
-  THUMBNAIL_CONTENT_TYPES,
-  VIDEO_CONTENT_TYPE,
-} from './job-file.constants.js';
+import { THUMBNAIL_CONTENT_TYPES } from './job-file.constants.js';
 import { JobFilesService } from './job-files.service.js';
 import type { JobDetailResponse, JobSummaryResponse } from './job.mapper.js';
 import { jobUploadOptions } from './job-upload.config.js';
 import { JobsService } from './jobs.service.js';
 import { UploadCleanupInterceptor } from './upload-cleanup.interceptor.js';
-
-interface ByteRange {
-  start: number;
-  end: number;
-}
 
 @Controller('jobs')
 export class JobsController {
@@ -71,66 +61,6 @@ export class JobsController {
     return this.jobs.findOne(id);
   }
 
-  @Get(':id/clips/:clipId/stream')
-  @SkipResponseWrap()
-  async streamClip(
-    @Param('id') id: string,
-    @Param('clipId') clipId: string,
-    @Req() request: Request,
-    @Res({ passthrough: true }) response: Response,
-  ): Promise<StreamableFile> {
-    const clip = await this.jobs.findClip(id, clipId);
-    const filePath = this.files.resolveJobFile(id, clip.fileName);
-    const fileSize = await this.files.assertFileExists(
-      filePath,
-      'File klip tidak ditemukan di penyimpanan.',
-    );
-    const range = this.parseRange(request.headers.range, fileSize);
-
-    response.setHeader('Accept-Ranges', 'bytes');
-    response.setHeader('Content-Type', VIDEO_CONTENT_TYPE);
-
-    if (!range) {
-      response.setHeader('Content-Length', fileSize);
-      return new StreamableFile(createReadStream(filePath));
-    }
-
-    response.status(HttpStatus.PARTIAL_CONTENT);
-    response.setHeader(
-      'Content-Range',
-      `bytes ${range.start}-${range.end}/${fileSize}`,
-    );
-    response.setHeader('Content-Length', range.end - range.start + 1);
-
-    return new StreamableFile(
-      createReadStream(filePath, { start: range.start, end: range.end }),
-    );
-  }
-
-  @Get(':id/clips/:clipId/download')
-  @SkipResponseWrap()
-  async downloadClip(
-    @Param('id') id: string,
-    @Param('clipId') clipId: string,
-    @Res({ passthrough: true }) response: Response,
-  ): Promise<StreamableFile> {
-    const clip = await this.jobs.findClip(id, clipId);
-    const filePath = this.files.resolveJobFile(id, clip.fileName);
-    const fileSize = await this.files.assertFileExists(
-      filePath,
-      'File klip tidak ditemukan di penyimpanan.',
-    );
-
-    response.setHeader('Content-Type', VIDEO_CONTENT_TYPE);
-    response.setHeader('Content-Length', fileSize);
-    response.setHeader(
-      'Content-Disposition',
-      this.contentDisposition(clip.fileName),
-    );
-
-    return new StreamableFile(createReadStream(filePath));
-  }
-
   @Get(':id/download')
   @SkipResponseWrap()
   async downloadAll(
@@ -155,7 +85,7 @@ export class JobsController {
     response.setHeader('Content-Type', 'application/zip');
     response.setHeader(
       'Content-Disposition',
-      this.contentDisposition(`job-${job.id}-clips.zip`),
+      contentDisposition(`job-${job.id}-clips.zip`),
     );
 
     const archive = new ZipArchive({ zlib: { level: 9 } });
@@ -198,58 +128,5 @@ export class JobsController {
     response.setHeader('Cache-Control', 'public, max-age=3600');
 
     return new StreamableFile(createReadStream(filePath));
-  }
-
-  private parseRange(
-    header: string | undefined,
-    fileSize: number,
-  ): ByteRange | null {
-    if (!header) {
-      return null;
-    }
-
-    const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-
-    if (!match || (match[1] === '' && match[2] === '')) {
-      throw this.invalidRange();
-    }
-
-    let start: number;
-    let end: number;
-
-    if (match[1] === '') {
-      const suffixLength = Number(match[2]);
-      start = Math.max(fileSize - suffixLength, 0);
-      end = fileSize - 1;
-    } else {
-      start = Number(match[1]);
-      end = match[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1;
-    }
-
-    if (
-      !Number.isFinite(start) ||
-      !Number.isFinite(end) ||
-      start > end ||
-      start >= fileSize
-    ) {
-      throw this.invalidRange();
-    }
-
-    return { start, end };
-  }
-
-  private invalidRange(): HttpException {
-    return new HttpException(
-      {
-        code: 'INVALID_RANGE',
-        message: 'Rentang byte yang diminta tidak valid.',
-      },
-      HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
-    );
-  }
-
-  private contentDisposition(fileName: string): string {
-    const safeName = fileName.replace(/["\\\r\n]/g, '_');
-    return `attachment; filename="${safeName}"`;
   }
 }

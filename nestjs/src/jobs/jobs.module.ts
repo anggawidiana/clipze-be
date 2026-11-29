@@ -15,5 +15,6 @@ import { WorkerDispatchService } from './worker-dispatch.service.js';
     WorkerDispatchService,
     UploadCleanupInterceptor,
   ],
+  exports: [JobFilesService],
 })
 export class JobsModule {}

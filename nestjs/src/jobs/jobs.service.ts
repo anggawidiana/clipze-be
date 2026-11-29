@@ -114,23 +114,6 @@ export class JobsService {
     return new ApiResult(toJobDetail(job));
   }
 
-  async findClip(jobId: string, clipId: string): Promise<Clip> {
-    this.assertJobId(jobId);
-
-    const clip = await this.prisma.clip.findFirst({
-      where: { id: clipId, jobId },
-    });
-
-    if (!clip) {
-      throw new NotFoundException({
-        code: 'CLIP_NOT_FOUND',
-        message: 'Klip tidak ditemukan.',
-      });
-    }
-
-    return clip;
-  }
-
   async findClipsForDownload(jobId: string): Promise<Job & { clips: Clip[] }> {
     this.assertJobId(jobId);
 

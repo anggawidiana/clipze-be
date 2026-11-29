@@ -294,6 +294,44 @@ describe('Jobs (e2e)', () => {
       downloadUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/download`),
     });
 
+    const listResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}/clips`))
+      .expect(200);
+    const listBody = listResponse.body as {
+      success: true;
+      data: Array<{ id: string; streamUrl: string; downloadUrl: string }>;
+      meta: null;
+    };
+
+    expect(listBody).toMatchObject({ success: true, meta: null });
+    expect(listBody.data).toHaveLength(1);
+    expect(listBody.data[0]).toMatchObject({
+      id: clipId,
+      streamUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/stream`),
+      downloadUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/download`),
+    });
+
+    const clipDetailResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}/clips/${clipId}`))
+      .expect(200);
+    const clipDetail = (
+      clipDetailResponse.body as {
+        data: {
+          id: string;
+          jobId: string;
+          streamUrl: string;
+          downloadUrl: string;
+        };
+      }
+    ).data;
+
+    expect(clipDetail).toMatchObject({
+      id: clipId,
+      jobId: job.id,
+      streamUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/stream`),
+      downloadUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/download`),
+    });
+
     const streamResponse = await request(app.getHttpServer())
       .get(apiUrl(`/jobs/${job.id}/clips/${clipId}/stream`))
       .expect(200);
@@ -355,6 +393,44 @@ describe('Jobs (e2e)', () => {
 
     expect(response.headers['content-type']).toBe('image/jpeg');
     expect(response.body).toEqual(Buffer.from('jpeg'));
+  });
+
+  it('returns an empty clip collection for a Job without clips', async () => {
+    const job = await createUrlJob();
+
+    const response = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}/clips`))
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      success: true,
+      data: [],
+      meta: null,
+    });
+  });
+
+  it('returns 404 when listing clips of a Job that does not exist', async () => {
+    const response = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${MISSING_JOB_ID}/clips`))
+      .expect(404);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: { code: 'JOB_NOT_FOUND' },
+    });
+  });
+
+  it('returns 404 for a clip that does not exist', async () => {
+    const job = await createUrlJob();
+
+    const response = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}/clips/${MISSING_CLIP_ID}`))
+      .expect(404);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: { code: 'CLIP_NOT_FOUND' },
+    });
   });
 
   it('returns 404 when downloading a ZIP for a Job without clips', async () => {

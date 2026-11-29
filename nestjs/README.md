@@ -87,6 +87,8 @@ Error:
 | `POST` | `/api/jobs` | Create a Job from a video file or public URL |
 | `GET` | `/api/jobs?page=1&limit=20` | List Jobs for My Projects |
 | `GET` | `/api/jobs/:id` | Job status, progress, and clips |
+| `GET` | `/api/jobs/:id/clips` | List the clips of a Job |
+| `GET` | `/api/jobs/:id/clips/:clipId` | Clip detail with preview/download URLs |
 | `GET` | `/api/jobs/:id/clips/:clipId/stream` | Stream a rendered clip (supports `Range`) |
 | `GET` | `/api/jobs/:id/clips/:clipId/download` | Download a rendered clip |
 | `GET` | `/api/jobs/:id/download` | Download a ZIP of all rendered clips |
