@@ -7,5 +7,7 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.e2e-spec.ts'],
+    // Integration tests share the PostgreSQL database and runtime data dir.
+    fileParallelism: false,
   },
 });

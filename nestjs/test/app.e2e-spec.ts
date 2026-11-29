@@ -1,29 +1,40 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import 'dotenv/config';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { INestApplication } from '@nestjs/common';
+import { Test, type TestingModule } from '@nestjs/testing';
 import request from 'supertest';
-import { App } from 'supertest/types';
-import { AppModule } from './../src/app.module.js';
+import type { App } from 'supertest/types';
+import { configureApp } from '../src/app.setup.js';
+import { env } from '../src/config/env.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
+  let dataDir: string;
 
-  beforeEach(async () => {
+  beforeAll(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'clipze-app-e2e-'));
+    process.env.DATA_DIR = dataDir;
+    const { AppModule } = await import('../src/app.module.js');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
     app = moduleFixture.createNestApplication();
+    configureApp(app);
     await app.init();
   });
 
-  it('/ (GET)', () => {
-    return request(app.getHttpServer())
-      .get('/')
-      .expect(200)
-      .expect('Hello World!');
+  afterAll(async () => {
+    await app?.close();
+    await rm(dataDir, { recursive: true, force: true });
   });
 
-  afterEach(async () => {
-    await app.close();
+  it(`/${env.apiPrefix} (GET)`, () => {
+    return request(app.getHttpServer())
+      .get(`/${env.apiPrefix}`)
+      .expect(200)
+      .expect({ success: true, data: 'Hello World!', meta: null });
   });
 });

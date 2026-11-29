@@ -62,6 +62,71 @@ $ npm run prisma:generate
 | `npm run prisma:generate` | Regenerate the Prisma Client |
 | `npm run prisma:studio` | Open Prisma Studio |
 
+## API
+
+All public endpoints use the `api` prefix (configurable through `API_PREFIX`)
+and return a consistent JSON envelope.
+
+Success:
+
+```json
+{ "success": true, "data": {}, "meta": null }
+```
+
+Error:
+
+```json
+{
+  "success": false,
+  "error": { "code": "JOB_NOT_FOUND", "message": "Job tidak ditemukan." }
+}
+```
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/jobs` | Create a Job from a video file or public URL |
+| `GET` | `/api/jobs?page=1&limit=20` | List Jobs for My Projects |
+| `GET` | `/api/jobs/:id` | Job status, progress, and clips |
+| `GET` | `/api/jobs/:id/clips/:clipId/stream` | Stream a rendered clip (supports `Range`) |
+| `GET` | `/api/jobs/:id/clips/:clipId/download` | Download a rendered clip |
+| `GET` | `/api/jobs/:id/download` | Download a ZIP of all rendered clips |
+| `GET` | `/api/jobs/:id/thumbnail` | Job thumbnail |
+
+### Create a Job
+
+`POST /api/jobs` accepts exactly one source:
+
+- `multipart/form-data` with a `file` field containing an MP4, MOV, MKV, WEBM,
+  or M4V video, or
+- JSON / form data with a public HTTP/HTTPS `sourceUrl`.
+
+Optional processing options:
+
+| Field | Allowed values |
+| --- | --- |
+| `durationSeconds` | `15`, `30`, `60` |
+| `language` | `auto`, `id`, `en` |
+| `aspectRatio` | `9:16`, `1:1`, `16:9` |
+
+Retry is a new `POST /api/jobs` request. The failed Job is left unchanged.
+
+Uploads are written to `DATA_DIR/tmp` first and moved to
+`DATA_DIR/jobs/<job-id>/source.<ext>` after validation. The Python Worker
+integration is not implemented yet, so created Jobs remain `queued` until the
+internal Worker contract is decided.
+
+### Environment
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | - | PostgreSQL connection string |
+| `PORT` | `3000` | HTTP port |
+| `API_PREFIX` | `api` | Global route prefix |
+| `CORS_ORIGIN` | `*` | Allowed origin(s), comma separated |
+| `MAX_UPLOAD_MB` | `500` | Maximum upload size |
+| `DATA_DIR` | `../data` | Runtime job files, relative to `nestjs/` |
+| `WORKER_URL` | - | Reserved for the internal Worker integration |
+
 ## Compile and run the project
 
 ```bash
