@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import logging
+import threading
+from bisect import bisect_left
+from dataclasses import dataclass
+
+from ..config import Settings
+from ..errors import (
+    Cancelled,
+    LlmInvalidResponseError,
+    NoClipAboveThresholdError,
+    NoSpeechError,
+)
+from ..progress import ProgressReporter
+from .adapters import LlmClient
+from .types import ClipCandidate, Transcript, TranscriptSegment
+
+logger = logging.getLogger(__name__)
+
+DURATION_RANGES: dict[int | None, tuple[float, float]] = {
+    15: (15.0, 30.0),
+    30: (30.0, 60.0),
+    60: (60.0, 90.0),
+    None: (30.0, 60.0),
+}
+
+LOW_TOLERANCE = 0.7
+HIGH_TOLERANCE = 1.3
+MAX_EXTENSION_SEGMENTS = 8
+MAX_CLIPS = 100
+SNAP_TOLERANCE_SECONDS = 0.75
+
+
+@dataclass
+class AnalysisStats:
+    valid_responses: int = 0
+    invalid_responses: int = 0
+    clip_items: int = 0
+    invalid_items: int = 0
+
+
+def duration_range(seconds: int | None) -> tuple[float, float]:
+    return DURATION_RANGES.get(seconds, DURATION_RANGES[None])
+
+
+def build_system_prompt(min_duration: float, max_duration: float) -> str:
+    return (
+        "Anda adalah editor video profesional. Tugas Anda memilih momen "
+        "paling menarik dari transkrip video untuk dijadikan klip pendek "
+        "yang berpotensi viral.\n"
+        "Balas HANYA dengan JSON valid tanpa penjelasan tambahan.\n"
+        'Format: {"clips":[{"start_id":<int>,"end_id":<int>,'
+        '"title":"...","reason":"...","score":<1-10>}]}\n'
+        "Aturan:\n"
+        "- start_id dan end_id harus id segmen yang ada pada transkrip.\n"
+        "- start_id harus kurang dari atau sama dengan end_id.\n"
+        f"- Durasi klip harus sekitar {min_duration:.0f}-"
+        f"{max_duration:.0f} detik.\n"
+        "- Pilih momen yang utuh secara makna, punya pembuka dan penutup "
+        "yang jelas, dan menarik untuk penonton baru.\n"
+        "- title dalam Bahasa Indonesia, maksimal 80 karakter.\n"
+        "- reason dalam Bahasa Indonesia, maksimal 300 karakter, jelaskan "
+        "kenapa momen ini menarik.\n"
+        "- score berupa bilangan bulat 1-10. Nilai apa adanya, jangan "
+        "meninggikan skor.\n"
+        "- Jangan mengembalikan klip yang saling tumpang tindih.\n"
+        '- Jika tidak ada momen yang layak, kembalikan {"clips":[]}.'
+    )
+
+
+def build_user_prompt(
+    chunk: list[TranscriptSegment],
+    source_duration: float,
+    min_duration: float,
+    max_duration: float,
+) -> str:
+    lines = [
+        f"Durasi video: {source_duration:.1f} detik.",
+        f"Target durasi klip: {min_duration:.0f}-{max_duration:.0f} detik.",
+        "Transkrip (format [id] (mulai-akhir) teks):",
+    ]
+    lines.extend(_format_segment(segment) for segment in chunk)
+    return "\n".join(lines)
+
+
+def build_transcript_chunks(
+    segments: tuple[TranscriptSegment, ...],
+    max_chars: int,
+    overlap: int = 1,
+) -> list[list[TranscriptSegment]]:
+    chunks: list[list[TranscriptSegment]] = []
+    current: list[TranscriptSegment] = []
+    size = 0
+
+    for segment in segments:
+        line_size = len(_format_segment(segment)) + 1
+
+        if current and size + line_size > max_chars:
+            chunks.append(current)
+            current = current[-overlap:] if overlap > 0 else []
+            size = sum(len(_format_segment(item)) + 1 for item in current)
+
+        current.append(segment)
+        size += line_size
+
+    if current:
+        chunks.append(current)
+
+    return chunks
+
+
+def analyze_transcript(
+    settings: Settings,
+    transcript: Transcript,
+    duration_option: int | None,
+    llm: LlmClient,
+    cancel: threading.Event,
+    progress: ProgressReporter,
+) -> list[ClipCandidate]:
+    progress.report("analyze", 0.0)
+
+    if not transcript.segments:
+        raise NoSpeechError()
+
+    min_duration, max_duration = duration_range(duration_option)
+    chunks = build_transcript_chunks(transcript.segments, settings.llm_chunk_chars)
+    system_prompt = build_system_prompt(min_duration, max_duration)
+    word_starts = tuple(word.start for word in transcript.words)
+    word_ends = tuple(word.end for word in transcript.words)
+
+    stats = AnalysisStats()
+    candidates: list[ClipCandidate] = []
+
+    for index, chunk in enumerate(chunks):
+        if cancel.is_set():
+            raise Cancelled()
+
+        user_prompt = build_user_prompt(
+            chunk, transcript.duration, min_duration, max_duration
+        )
+
+        try:
+            data = llm.complete_json(system_prompt, user_prompt, cancel)
+        except LlmInvalidResponseError:
+            stats.invalid_responses += 1
+            logger.warning(
+                "Respons LLM tidak valid pada chunk %d/%d.",
+                index + 1,
+                len(chunks),
+            )
+            continue
+
+        items = data.get("clips")
+
+        if not isinstance(items, list):
+            stats.invalid_responses += 1
+            logger.warning(
+                "Respons LLM tidak memiliki array clips pada chunk %d/%d.",
+                index + 1,
+                len(chunks),
+            )
+            continue
+
+        stats.valid_responses += 1
+
+        for item in items:
+            stats.clip_items += 1
+            candidate = _candidate_from_item(
+                item,
+                transcript.segments,
+                word_starts,
+                word_ends,
+                transcript.duration,
+                min_duration,
+                max_duration,
+            )
+
+            if candidate is None:
+                stats.invalid_items += 1
+            else:
+                candidates.append(candidate)
+
+        progress.report("analyze", 0.9 * (index + 1) / len(chunks))
+
+    if stats.valid_responses == 0:
+        raise LlmInvalidResponseError()
+
+    if stats.clip_items > 0 and not candidates:
+        raise LlmInvalidResponseError()
+
+    if not candidates:
+        raise NoClipAboveThresholdError()
+
+    selected = _select_candidates(candidates, settings.clip_min_score)
+
+    if not selected:
+        raise NoClipAboveThresholdError()
+
+    progress.report("analyze", 1.0)
+    return selected
+
+
+def _format_segment(segment: TranscriptSegment) -> str:
+    return f"[{segment.id}] ({segment.start:.2f}-{segment.end:.2f}) {segment.text}"
+
+
+def _candidate_from_item(
+    item: object,
+    segments: tuple[TranscriptSegment, ...],
+    word_starts: tuple[float, ...],
+    word_ends: tuple[float, ...],
+    source_duration: float,
+    min_duration: float,
+    max_duration: float,
+) -> ClipCandidate | None:
+    if not isinstance(item, dict):
+        return None
+
+    start_id = _coerce_int(item.get("start_id"))
+    end_id = _coerce_int(item.get("end_id"))
+    score = _coerce_int(item.get("score"))
+
+    if start_id is None or end_id is None or score is None:
+        return None
+
+    if not (0 <= start_id < len(segments) and 0 <= end_id < len(segments)):
+        return None
+
+    if start_id > end_id:
+        return None
+
+    if not 1 <= score <= 10:
+        return None
+
+    fitted = _fit_range(
+        start_id,
+        end_id,
+        segments,
+        word_starts,
+        word_ends,
+        source_duration,
+        min_duration,
+        max_duration,
+    )
+
+    if fitted is None:
+        return None
+
+    start, end = fitted
+    title = _coerce_text(item.get("title"), 200) or ""
+    reason = _coerce_text(item.get("reason"), 1000)
+
+    return ClipCandidate(
+        start=start,
+        end=end,
+        title=title,
+        reason=reason,
+        score=score,
+    )
+
+
+def _fit_range(
+    start_id: int,
+    end_id: int,
+    segments: tuple[TranscriptSegment, ...],
+    word_starts: tuple[float, ...],
+    word_ends: tuple[float, ...],
+    source_duration: float,
+    min_duration: float,
+    max_duration: float,
+) -> tuple[float, float] | None:
+    start = _snap_start(segments[start_id].start, word_starts)
+    end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
+    duration = end - start
+
+    if duration <= 0:
+        return None
+
+    extensions = 0
+
+    while (
+        duration < min_duration
+        and end_id + 1 < len(segments)
+        and extensions < MAX_EXTENSION_SEGMENTS
+    ):
+        end_id += 1
+        extensions += 1
+        end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
+        duration = end - start
+
+    while duration > max_duration and end_id > start_id:
+        end_id -= 1
+        end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
+        duration = end - start
+
+    if duration < min_duration * LOW_TOLERANCE:
+        return None
+
+    if duration > max_duration * HIGH_TOLERANCE:
+        return None
+
+    if start < 0 or end <= start:
+        return None
+
+    return start, end
+
+
+def _snap_start(value: float, word_starts: tuple[float, ...]) -> float:
+    if not word_starts:
+        return value
+
+    index = bisect_left(word_starts, value)
+    candidates = [
+        word_starts[position]
+        for position in (index - 1, index)
+        if 0 <= position < len(word_starts)
+    ]
+
+    if not candidates:
+        return value
+
+    nearest = min(candidates, key=lambda start: abs(start - value))
+
+    if abs(nearest - value) <= SNAP_TOLERANCE_SECONDS:
+        return nearest
+
+    return value
+
+
+def _snap_end(value: float, word_ends: tuple[float, ...]) -> float:
+    if not word_ends:
+        return value
+
+    index = bisect_left(word_ends, value)
+    candidates = [
+        word_ends[position]
+        for position in (index - 1, index)
+        if 0 <= position < len(word_ends)
+    ]
+
+    if not candidates:
+        return value
+
+    nearest = min(candidates, key=lambda end: abs(end - value))
+
+    if abs(nearest - value) <= SNAP_TOLERANCE_SECONDS:
+        return nearest
+
+    return value
+
+
+def _select_candidates(
+    candidates: list[ClipCandidate], min_score: int
+) -> list[ClipCandidate]:
+    ordered = sorted(candidates, key=lambda clip: (-clip.score, clip.start, clip.end))
+
+    deduped: list[ClipCandidate] = []
+    seen: set[tuple[float, float]] = set()
+
+    for candidate in ordered:
+        key = (round(candidate.start, 2), round(candidate.end, 2))
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+        deduped.append(candidate)
+
+    kept: list[ClipCandidate] = []
+
+    for candidate in deduped:
+        if all(
+            candidate.end <= other.start + 0.01 or candidate.start >= other.end - 0.01
+            for other in kept
+        ):
+            kept.append(candidate)
+
+    above = [clip for clip in kept if clip.score >= min_score]
+    return above[:MAX_CLIPS]
+
+
+def _coerce_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+
+    if isinstance(value, int):
+        return value
+
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+
+    if isinstance(value, str):
+        text = value.strip()
+
+        if text and text.lstrip("-").isdigit():
+            return int(text)
+
+    return None
+
+
+def _coerce_text(value: object, max_length: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+
+    text = " ".join(value.split()).strip()
+
+    if not text:
+        return None
+
+    return text[:max_length]

@@ -1,0 +1,457 @@
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from ..config import Settings
+from ..errors import (
+    Cancelled,
+    InvalidMediaError,
+    ProcessingTimeoutError,
+    RenderError,
+)
+from .types import MediaInfo
+
+logger = logging.getLogger(__name__)
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+PROCESS_POLL_SECONDS = 0.25
+
+
+class ProcessError(Exception):
+    def __init__(self, command: list[str], returncode: int, output: str) -> None:
+        self.command = command
+        self.returncode = returncode
+        self.output = output
+        super().__init__(f"Perintah gagal dengan kode {returncode}: {command[0]}")
+
+
+class ProcessTimeout(Exception):
+    def __init__(self, command: list[str], timeout: float) -> None:
+        self.command = command
+        self.timeout = timeout
+        super().__init__(f"Perintah melebihi batas waktu {timeout:.0f} detik.")
+
+
+def _terminate(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+
+    process.terminate()
+
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=2)
+
+
+def _parse_timestamp(value: str) -> int | None:
+    parts = value.strip().split(":")
+
+    if len(parts) != 3:
+        return None
+
+    try:
+        hours, minutes, seconds = parts
+        return int(
+            (float(hours) * 3600 + float(minutes) * 60 + float(seconds)) * 1_000_000
+        )
+    except ValueError:
+        return None
+
+
+def _read_progress(path: Path, total_seconds: float) -> float | None:
+    if total_seconds <= 0:
+        return None
+
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    microseconds: int | None = None
+
+    for line in content.splitlines():
+        key, _, raw = line.partition("=")
+
+        if key in {"out_time_us", "out_time_ms"}:
+            try:
+                microseconds = int(raw)
+            except ValueError:
+                continue
+        elif key == "out_time":
+            microseconds = _parse_timestamp(raw)
+
+    if microseconds is None:
+        return None
+
+    return max(0.0, min(1.0, microseconds / 1_000_000 / total_seconds))
+
+
+def _run_process(
+    args: list[str],
+    cancel: threading.Event,
+    *,
+    timeout: float | None = None,
+    progress_file: Path | None = None,
+    total_seconds: float | None = None,
+    on_fraction: Callable[[float], None] | None = None,
+) -> str:
+    with tempfile.TemporaryFile(mode="w+b") as log:
+        try:
+            process = subprocess.Popen(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except OSError as error:
+            raise ProcessError(args, -1, str(error)) from error
+
+        started = time.monotonic()
+        last_fraction = -1.0
+
+        while True:
+            try:
+                returncode = process.wait(timeout=PROCESS_POLL_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel.is_set():
+                    _terminate(process)
+                    raise Cancelled() from None
+
+                if timeout is not None and time.monotonic() - started > timeout:
+                    _terminate(process)
+                    raise ProcessTimeout(args, timeout) from None
+
+                if (
+                    progress_file is not None
+                    and total_seconds is not None
+                    and on_fraction is not None
+                ):
+                    fraction = _read_progress(progress_file, total_seconds)
+
+                    if fraction is not None and fraction >= last_fraction + 0.02:
+                        last_fraction = fraction
+                        on_fraction(fraction)
+
+        log.seek(0)
+        output = log.read().decode("utf-8", errors="replace")
+
+    if returncode != 0:
+        raise ProcessError(args, returncode, output)
+
+    if on_fraction is not None:
+        on_fraction(1.0)
+
+    return output
+
+
+def probe_media(settings: Settings, path: Path, cancel: threading.Event) -> MediaInfo:
+    args = [
+        settings.ffprobe_path,
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        str(path),
+    ]
+
+    try:
+        output = _run_process(args, cancel, timeout=120)
+    except ProcessError as error:
+        logger.warning("ffprobe gagal untuk %s: %s", path, error.output[-2000:])
+        raise InvalidMediaError() from error
+    except ProcessTimeout as error:
+        raise ProcessingTimeoutError() from error
+
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as error:
+        raise InvalidMediaError() from error
+
+    streams = data.get("streams")
+
+    if not isinstance(streams, list):
+        raise InvalidMediaError()
+
+    video = next(
+        (
+            stream
+            for stream in streams
+            if stream.get("codec_type") == "video"
+            and not stream.get("disposition", {}).get("attached_pic")
+        ),
+        None,
+    )
+    audio = next(
+        (stream for stream in streams if stream.get("codec_type") == "audio"),
+        None,
+    )
+
+    duration = _to_float(data.get("format", {}).get("duration"))
+
+    if duration is None:
+        durations = [_to_float(stream.get("duration")) for stream in streams]
+        available = [value for value in durations if value is not None]
+        duration = max(available) if available else None
+
+    if duration is None or duration <= 0:
+        raise InvalidMediaError()
+
+    width = _to_int(video.get("width")) if video else None
+    height = _to_int(video.get("height")) if video else None
+
+    return MediaInfo(
+        duration_seconds=duration,
+        width=width,
+        height=height,
+        fps=_parse_rate(video.get("r_frame_rate")) if video else None,
+        has_video=video is not None,
+        has_audio=audio is not None,
+        video_codec=_to_str(video.get("codec_name")) if video else None,
+        audio_codec=_to_str(audio.get("codec_name")) if audio else None,
+        pixel_format=_to_str(video.get("pix_fmt")) if video else None,
+    )
+
+
+def extract_audio(
+    settings: Settings,
+    source: Path,
+    destination: Path,
+    cancel: threading.Event,
+) -> None:
+    args = [
+        settings.ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-nostdin",
+        "-y",
+        "-i",
+        str(source),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+        str(destination),
+    ]
+
+    try:
+        _run_process(args, cancel, timeout=1800)
+    except ProcessError as error:
+        logger.warning(
+            "Ekstraksi audio gagal untuk %s: %s", source, error.output[-2000:]
+        )
+        raise InvalidMediaError() from error
+    except ProcessTimeout as error:
+        raise ProcessingTimeoutError() from error
+
+
+def render_clip(
+    settings: Settings,
+    source: Path,
+    destination: Path,
+    start_seconds: float,
+    end_seconds: float,
+    width: int,
+    height: int,
+    cancel: threading.Event,
+    on_fraction: Callable[[float], None] | None = None,
+) -> None:
+    duration = max(0.1, end_seconds - start_seconds)
+    progress_file = destination.with_suffix(".progress")
+    progress_file.unlink(missing_ok=True)
+
+    video_filter = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease"
+        f":force_divisible_by=2,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "setsar=1,format=yuv420p"
+    )
+
+    args = [
+        settings.ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-nostdin",
+        "-y",
+        "-ss",
+        f"{max(0.0, start_seconds):.3f}",
+        "-t",
+        f"{duration:.3f}",
+        "-i",
+        str(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0",
+        "-sn",
+        "-dn",
+        "-vf",
+        video_filter,
+        "-af",
+        "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "21",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-movflags",
+        "+faststart",
+        "-progress",
+        str(progress_file),
+        "-nostats",
+        str(destination),
+    ]
+
+    try:
+        _run_process(
+            args,
+            cancel,
+            timeout=1800,
+            progress_file=progress_file,
+            total_seconds=duration,
+            on_fraction=on_fraction,
+        )
+    except ProcessError as error:
+        logger.warning(
+            "Render klip gagal untuk %s: %s", destination, error.output[-4000:]
+        )
+        raise RenderError() from error
+    except ProcessTimeout as error:
+        raise ProcessingTimeoutError() from error
+    finally:
+        progress_file.unlink(missing_ok=True)
+
+
+def create_thumbnail(
+    settings: Settings,
+    clip: Path,
+    destination: Path,
+    at_seconds: float,
+    cancel: threading.Event,
+) -> None:
+    args = [
+        settings.ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-nostdin",
+        "-y",
+        "-ss",
+        f"{max(0.0, at_seconds):.3f}",
+        "-i",
+        str(clip),
+        "-frames:v",
+        "1",
+        "-q:v",
+        "2",
+        str(destination),
+    ]
+
+    try:
+        _run_process(args, cancel, timeout=120)
+    except ProcessError as error:
+        logger.warning("Pembuatan thumbnail gagal: %s", error.output[-2000:])
+        raise RenderError() from error
+    except ProcessTimeout as error:
+        raise ProcessingTimeoutError() from error
+
+
+def verify_rendered_clip(
+    settings: Settings,
+    path: Path,
+    width: int,
+    height: int,
+    expected_duration: float,
+    cancel: threading.Event,
+) -> MediaInfo:
+    info = probe_media(settings, path, cancel)
+
+    if not info.has_video or not info.has_audio:
+        raise RenderError()
+
+    if (info.video_codec or "").lower() != "h264":
+        raise RenderError()
+
+    if (info.audio_codec or "").lower() != "aac":
+        raise RenderError()
+
+    if (info.pixel_format or "").lower() != "yuv420p":
+        raise RenderError()
+
+    if (info.width, info.height) != (width, height):
+        raise RenderError()
+
+    if abs(info.duration_seconds - expected_duration) > 1.0:
+        raise RenderError()
+
+    return info
+
+
+def _to_float(value: object) -> float | None:
+    if value is None:
+        return None
+
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(value: object) -> int | None:
+    if value is None:
+        return None
+
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _parse_rate(value: object) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+
+    numerator, _, denominator = value.partition("/")
+
+    try:
+        top = float(numerator)
+        bottom = float(denominator) if denominator else 1.0
+    except ValueError:
+        return None
+
+    if bottom == 0:
+        return None
+
+    return top / bottom

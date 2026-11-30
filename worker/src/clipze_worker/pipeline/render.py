@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+
+from ..config import Settings
+from ..errors import Cancelled, JobAborted, RenderError, WorkerError
+from ..paths import remove_partial_outputs
+from ..progress import ProgressReporter
+from .media import create_thumbnail, render_clip, verify_rendered_clip
+from .types import ClipCandidate, RenderedClip, SourceInfo
+
+logger = logging.getLogger(__name__)
+
+ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+}
+DEFAULT_ASPECT = "9:16"
+THUMBNAIL_FILE_NAME = "thumbnail.jpg"
+
+
+def render_clips(
+    settings: Settings,
+    source: SourceInfo,
+    candidates: list[ClipCandidate],
+    aspect_ratio: str | None,
+    job_dir: Path,
+    cancel: threading.Event,
+    progress: ProgressReporter,
+) -> tuple[list[RenderedClip], str]:
+    if not candidates:
+        raise RenderError()
+
+    aspect = aspect_ratio or DEFAULT_ASPECT
+    width, height = ASPECT_DIMENSIONS.get(aspect, ASPECT_DIMENSIONS[DEFAULT_ASPECT])
+    total = len(candidates)
+    rendered: list[RenderedClip] = []
+
+    try:
+        for index, candidate in enumerate(candidates):
+            if cancel.is_set():
+                raise Cancelled()
+
+            file_name = f"clip-{index + 1:02d}.mp4"
+            destination = job_dir / file_name
+            start = max(0.0, candidate.start)
+            end = min(source.duration_seconds, candidate.end)
+
+            if end <= start:
+                raise RenderError()
+
+            render_clip(
+                settings,
+                source.path,
+                destination,
+                start,
+                end,
+                width,
+                height,
+                cancel,
+                _clip_progress(progress, index, total),
+            )
+            verify_rendered_clip(
+                settings,
+                destination,
+                width,
+                height,
+                end - start,
+                cancel,
+            )
+
+            rendered.append(
+                RenderedClip(
+                    order=index + 1,
+                    start=start,
+                    end=end,
+                    title=candidate.title,
+                    reason=candidate.reason,
+                    score=candidate.score,
+                    file_name=file_name,
+                    path=destination,
+                )
+            )
+
+        progress.report("render", 0.92)
+        top_clip = rendered[0]
+        thumbnail_at = max(0.1, min(top_clip.duration / 2, top_clip.duration - 0.1))
+        create_thumbnail(
+            settings,
+            top_clip.path,
+            job_dir / THUMBNAIL_FILE_NAME,
+            thumbnail_at,
+            cancel,
+        )
+        progress.report("render", 1.0)
+        return rendered, THUMBNAIL_FILE_NAME
+    except (Cancelled, JobAborted, WorkerError):
+        remove_partial_outputs(job_dir)
+        raise
+    except Exception:
+        logger.exception("Render klip gagal karena kesalahan tak terduga.")
+        remove_partial_outputs(job_dir)
+        raise RenderError() from None
+
+
+def _clip_progress(progress: ProgressReporter, index: int, total: int):
+    def report(fraction: float) -> None:
+        bounded = min(1.0, max(0.0, fraction))
+        progress.report("render", ((index + bounded) / total) * 0.9)
+
+    return report

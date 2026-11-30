@@ -1,0 +1,157 @@
+# Clipze Python Worker
+
+The Worker is the media and AI pipeline behind Clipze. NestJS owns the public
+API, Job lifecycle, and PostgreSQL. The Worker receives an internal Job over
+HTTP, processes the source video, writes files into the shared
+`data/jobs/<job-id>/` directory, and reports progress back to NestJS.
+
+The Worker never talks to PostgreSQL and never exposes a public API.
+
+## Pipeline
+
+```text
+POST /internal/jobs
+  prepare    resolve/upload source, yt-dlp download, ffprobe
+  transcribe extract audio, faster-whisper with word timestamps
+  analyze    chunk transcript, local Ollama, validate and score clips
+  render     FFmpeg clips, loudnorm, thumbnail, ffprobe verification
+  callbacks  POST /internal/jobs/:id/{progress,clips,complete,fail}
+```
+
+Only one Job is processed at a time, matching the in-memory sequential queue in
+NestJS. A second dispatch for an active Job is rejected with `409`.
+
+## Requirements
+
+- Python 3.11+ (3.12 recommended)
+- `ffmpeg` and `ffprobe` on `PATH`
+- Local [Ollama](https://ollama.com/) with a chat model installed, for example
+  `ollama pull llama3.1:8b`
+- NestJS running with `WORKER_URL` and `INTERNAL_API_TOKEN` configured
+- The Worker and NestJS must resolve `DATA_DIR` to the same directory
+
+Whisper models are downloaded by `faster-whisper` on first use.
+
+## Setup
+
+Run these commands from `worker/`.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+Copy-Item .env.example .env
+```
+
+On macOS/Linux use `python3 -m venv .venv` and
+`.venv/bin/python -m pip install -e ".[dev]"`.
+
+Edit `.env` and set at least:
+
+- `INTERNAL_API_TOKEN`, the same value used by NestJS
+- `OLLAMA_MODEL`, a model that is already installed
+- `DATA_DIR`, normally `../data` when running from `worker/`
+
+## Run
+
+```powershell
+.\.venv\Scripts\python.exe -m clipze_worker
+```
+
+or, after installation:
+
+```powershell
+.\.venv\Scripts\clipze-worker.exe
+```
+
+The Worker binds to `127.0.0.1:8000` by default. `GET /health` is available
+without a token. Every other endpoint requires `X-Internal-Token`.
+
+NestJS configuration:
+
+```dotenv
+WORKER_URL=http://localhost:8000
+INTERNAL_API_TOKEN=change-me
+```
+
+## Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WORKER_HOST` | `127.0.0.1` | HTTP bind address |
+| `WORKER_PORT` | `8000` | HTTP port |
+| `DATA_DIR` | `../data` | Shared job files root |
+| `NESTJS_URL` | `http://localhost:3000` | Callback base URL |
+| `INTERNAL_API_TOKEN` | required | Shared internal token |
+| `WHISPER_MODEL` | `small` | faster-whisper model name |
+| `WHISPER_COMPUTE` | `int8` | `int8`, `int8_float16`, `float16`, or `float32` |
+| `WHISPER_DEVICE` | `auto` | `auto`, `cpu`, or `cuda` |
+| `LLM_BACKEND` | `ollama` | Only `ollama` is supported |
+| `OLLAMA_URL` | `http://localhost:11434` | Ollama server |
+| `OLLAMA_MODEL` | required | Ollama chat model |
+| `OLLAMA_TIMEOUT_SECONDS` | `300` | Read timeout for one analysis call |
+| `LLM_CHUNK_CHARS` | `6000` | Transcript characters per LLM call |
+| `LLM_NUM_CTX` | `8192` | Ollama context size |
+| `CLIP_MIN_SCORE` | `7` | Minimum clip score (1-10) |
+| `FFMPEG_PATH` | `ffmpeg` | FFmpeg binary |
+| `FFPROBE_PATH` | `ffprobe` | ffprobe binary |
+| `CALLBACK_TIMEOUT_SECONDS` | `10` | Callback request timeout |
+| `CALLBACK_MAX_RETRIES` | `3` | Retries after the first attempt |
+| `CALLBACK_BACKOFF_SECONDS` | `0.5` | Initial retry backoff, doubled per retry |
+| `LOG_LEVEL` | `INFO` | Python log level |
+
+## Job files
+
+```text
+data/jobs/<job-id>/
+├── source.<ext>       # deleted after a successful render
+├── transcript.json    # kept
+├── clip-01.mp4        # kept, ordered by score (highest first)
+├── clip-02.mp4
+└── thumbnail.jpg      # kept, from the highest-scored clip
+```
+
+`audio.wav` and FFmpeg progress files are temporary and removed automatically.
+On a failed Job the source file is kept for debugging.
+
+## Clip rules
+
+- Duration preset: `15` -> 15-30 s, `30` -> 30-60 s, `60` -> 60-90 s,
+  unset -> 30-60 s.
+- Accepted duration tolerance: `0.7 x min` to `1.3 x max`.
+- Clips start and end on Whisper word timestamps.
+- Overlapping clips are removed, keeping the highest score.
+- Clips below `CLIP_MIN_SCORE` are discarded.
+- If no clip passes the threshold, the Job fails with a suggestion to try
+  another video or duration.
+- Aspect ratio: `9:16` (default, 1080x1920), `16:9` (1920x1080), or `1:1`
+  (1080x1080). The full frame is letterboxed/padded, never cropped.
+- Output: H.264, AAC, `yuv420p`, `+faststart`, loudness normalized to
+  `I=-16:TP=-1.5:LRA=11`.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check src tests
+.\.venv\Scripts\python.exe -m ruff format --check src tests
+```
+
+Integration tests marked `integration` need `ffmpeg`/`ffprobe`; run them with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -m integration
+```
+
+## Troubleshooting
+
+- **401 from the Worker**: `INTERNAL_API_TOKEN` differs from NestJS.
+- **Job stuck in `queued`**: check `WORKER_URL` in NestJS and `GET /health`.
+- **Ollama error**: run `ollama list` and make sure `OLLAMA_MODEL` exists;
+  check `OLLAMA_URL`.
+- **Whisper is slow**: use a smaller `WHISPER_MODEL` or set
+  `WHISPER_COMPUTE=float16` on a supported GPU.
+- **`ffmpeg` not found**: install FFmpeg and/or set `FFMPEG_PATH` and
+  `FFPROBE_PATH`.
+- **`DATA_DIR` mismatch**: NestJS and the Worker must point at the same
+  directory. The Worker receives paths relative to `DATA_DIR`.
