@@ -1,12 +1,22 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  INestApplication,
+  RequestMethod,
+  ValidationPipe,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor.js';
 import { env } from './config/env.js';
+import { INTERNAL_EXCLUDED_ROUTES } from './internal/internal.routes.js';
 
 /** Applies the same HTTP configuration for bootstrap and e2e tests. */
 export function configureApp(app: INestApplication): void {
-  app.setGlobalPrefix(env.apiPrefix);
+  app.setGlobalPrefix(env.apiPrefix, {
+    exclude: INTERNAL_EXCLUDED_ROUTES.map((path) => ({
+      path,
+      method: RequestMethod.ALL,
+    })),
+  });
   app.enableCors({
     origin:
       env.corsOrigin === '*'

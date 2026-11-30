@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { copyFile, mkdir, rename, rm, stat, unlink } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { env } from '../config/env.js';
@@ -67,17 +72,30 @@ export class JobFilesService implements OnModuleInit {
   }
 
   /**
-   * Resolves a file stored inside a Job directory. The stored name must be a
-   * plain file name so a caller can never escape the Job directory.
+   * Validates a file name reported by the Worker or stored in metadata. Only a
+   * plain file name is accepted so a value can never escape the Job directory.
    */
-  resolveJobFile(jobId: string, relativePath: string): string {
+  assertStoredFileName(relativePath: string): string {
     const fileName = basename(relativePath);
 
-    if (!relativePath || fileName !== relativePath) {
-      throw new Error('Nama file tidak valid.');
+    if (
+      !relativePath ||
+      fileName !== relativePath ||
+      fileName === '.' ||
+      fileName === '..'
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_FILE_NAME',
+        message: 'Nama file tidak valid.',
+      });
     }
 
-    return join(this.jobDir(jobId), fileName);
+    return fileName;
+  }
+
+  /** Resolves a file stored inside a Job directory. */
+  resolveJobFile(jobId: string, relativePath: string): string {
+    return join(this.jobDir(jobId), this.assertStoredFileName(relativePath));
   }
 
   async assertFileExists(filePath: string, message: string): Promise<number> {

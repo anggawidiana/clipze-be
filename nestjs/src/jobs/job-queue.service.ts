@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  forwardRef,
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { WorkerDispatchService } from './worker-dispatch.service.js';
 
 /**
@@ -13,7 +19,10 @@ export class JobQueueService implements OnModuleDestroy {
   private drainPromise: Promise<void> | null = null;
   private stopped = false;
 
-  constructor(private readonly dispatcher: WorkerDispatchService) {}
+  constructor(
+    @Inject(forwardRef(() => WorkerDispatchService))
+    private readonly dispatcher: WorkerDispatchService,
+  ) {}
 
   enqueue(jobId: string): void {
     this.queue.push(jobId);
@@ -44,7 +53,8 @@ export class JobQueueService implements OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     this.queue.length = 0;
-    await this.whenIdle();
+    // Do not wait for a running dispatch here: the JobExecutionRegistry
+    // releases pending waits during shutdown, so the process can stop.
   }
 
   private async drain(): Promise<void> {

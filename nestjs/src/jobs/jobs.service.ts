@@ -1,14 +1,23 @@
 import {
   BadRequestException,
+  forwardRef,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { Clip, Job } from '../generated/prisma/client.js';
 import { ApiResult } from '../common/api-result.js';
+import { env } from '../config/env.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateJobDto } from './dto/create-job.dto.js';
 import type { JobListQueryDto } from './dto/job-list-query.dto.js';
+import type {
+  JobClipUpdate,
+  JobCompletionResult,
+  JobProgressUpdate,
+  ProgressApplyResult,
+} from './job-callback.types.js';
 import { JOB_ID_PATTERN } from './job-file.constants.js';
 import { JobFilesService } from './job-files.service.js';
 import { JobQueueService } from './job-queue.service.js';
@@ -20,12 +29,14 @@ import {
 } from './job.mapper.js';
 
 const MAX_ID_ATTEMPTS = 5;
+const MAX_ERROR_MESSAGE_LENGTH = 500;
 
 @Injectable()
 export class JobsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly files: JobFilesService,
+    @Inject(forwardRef(() => JobQueueService))
     private readonly queue: JobQueueService,
   ) {}
 
@@ -158,6 +169,165 @@ export class JobsService {
     }
 
     return { jobId: job.id, thumbnailPath: job.thumbnailPath };
+  }
+
+  /**
+   * Moves a queued Job to `running`. Returns `null` when the Job is not queued
+   * anymore, so a duplicated dispatch cannot process it twice.
+   */
+  async startJob(jobId: string): Promise<Job | null> {
+    if (!JOB_ID_PATTERN.test(jobId)) {
+      return null;
+    }
+
+    const updated = await this.prisma.job.updateMany({
+      where: { id: jobId, status: 'queued' },
+      data: {
+        status: 'running',
+        stage: 'prepare',
+        progress: 0,
+        errorMessage: null,
+        startedAt: new Date(),
+        finishedAt: null,
+      },
+    });
+
+    if (updated.count === 0) {
+      return null;
+    }
+
+    return this.prisma.job.findUnique({ where: { id: jobId } });
+  }
+
+  /**
+   * Applies a progress update from the Worker. A source video that exceeds
+   * `MAX_VIDEO_MINUTES` fails the Job instead of continuing the pipeline.
+   */
+  async applyProgress(
+    jobId: string,
+    update: JobProgressUpdate,
+  ): Promise<ProgressApplyResult> {
+    if (!JOB_ID_PATTERN.test(jobId)) {
+      return 'ignored';
+    }
+
+    if (update.durationSeconds !== undefined) {
+      const maxSeconds = env.maxVideoMinutes * 60;
+
+      if (update.durationSeconds > maxSeconds) {
+        const failed = await this.markError(
+          jobId,
+          `Durasi video melebihi batas maksimal ${env.maxVideoMinutes} menit.`,
+        );
+
+        return failed ? 'duration-exceeded' : 'ignored';
+      }
+    }
+
+    const updated = await this.prisma.job.updateMany({
+      where: { id: jobId, status: 'running' },
+      data: {
+        stage: update.stage,
+        progress: Math.min(100, Math.max(0, Math.trunc(update.progress))),
+      },
+    });
+
+    return updated.count > 0 ? 'accepted' : 'ignored';
+  }
+
+  /** Upserts the rendered Clips reported by the Worker. */
+  async saveClips(jobId: string, clips: JobClipUpdate[]): Promise<boolean> {
+    if (!JOB_ID_PATTERN.test(jobId) || clips.length === 0) {
+      return false;
+    }
+
+    const job = await this.prisma.job.findUnique({
+      where: { id: jobId },
+      select: { status: true },
+    });
+
+    if (!job || job.status !== 'running') {
+      return false;
+    }
+
+    const operations = clips.map((clip) => {
+      if (clip.endSeconds <= clip.startSeconds) {
+        throw new BadRequestException({
+          code: 'INVALID_CLIP_RANGE',
+          message: 'endSeconds harus lebih besar dari startSeconds.',
+        });
+      }
+
+      const fileName = this.files.assertStoredFileName(clip.fileName);
+      const data = {
+        title: clip.title ?? null,
+        reason: clip.reason ?? null,
+        score: clip.score,
+        startSeconds: clip.startSeconds,
+        endSeconds: clip.endSeconds,
+        fileName,
+      };
+
+      return this.prisma.clip.upsert({
+        where: { jobId_order: { jobId, order: clip.order } },
+        create: { jobId, order: clip.order, ...data },
+        update: data,
+      });
+    });
+
+    await this.prisma.$transaction(operations);
+
+    return true;
+  }
+
+  /** Marks a running Job as `done` with the final metadata from the Worker. */
+  async markDone(jobId: string, result: JobCompletionResult): Promise<boolean> {
+    if (!JOB_ID_PATTERN.test(jobId)) {
+      return false;
+    }
+
+    const thumbnailPath =
+      result.thumbnailPath === undefined
+        ? undefined
+        : this.files.assertStoredFileName(result.thumbnailPath);
+
+    const updated = await this.prisma.job.updateMany({
+      where: { id: jobId, status: 'running' },
+      data: {
+        status: 'done',
+        stage: 'done',
+        progress: 100,
+        finishedAt: new Date(),
+        ...(result.title !== undefined ? { title: result.title } : {}),
+        ...(thumbnailPath !== undefined ? { thumbnailPath } : {}),
+        ...(result.engine !== undefined ? { engine: result.engine } : {}),
+        ...(result.durationSeconds !== undefined
+          ? { durationSeconds: result.durationSeconds }
+          : {}),
+      },
+    });
+
+    return updated.count > 0;
+  }
+
+  /** Marks a queued or running Job as `error` with a user-facing message. */
+  async markError(jobId: string, message: string): Promise<boolean> {
+    if (!JOB_ID_PATTERN.test(jobId)) {
+      return false;
+    }
+
+    const errorMessage = message.trim().slice(0, MAX_ERROR_MESSAGE_LENGTH);
+
+    const updated = await this.prisma.job.updateMany({
+      where: { id: jobId, status: { in: ['queued', 'running'] } },
+      data: {
+        status: 'error',
+        errorMessage: errorMessage || 'Job gagal diproses.',
+        finishedAt: new Date(),
+      },
+    });
+
+    return updated.count > 0;
   }
 
   private async generateJobId(): Promise<string> {

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { JobExecutionRegistry } from './job-execution.registry.js';
 import { JobFilesService } from './job-files.service.js';
 import { JobQueueService } from './job-queue.service.js';
 import { JobsController } from './jobs.controller.js';
@@ -12,9 +13,15 @@ import { WorkerDispatchService } from './worker-dispatch.service.js';
     JobsService,
     JobFilesService,
     JobQueueService,
+    JobExecutionRegistry,
     WorkerDispatchService,
     UploadCleanupInterceptor,
   ],
-  exports: [JobFilesService],
+  exports: [
+    JobFilesService,
+    JobsService,
+    JobExecutionRegistry,
+    WorkerDispatchService,
+  ],
 })
 export class JobsModule {}
