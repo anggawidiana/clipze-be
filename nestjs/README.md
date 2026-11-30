@@ -133,15 +133,17 @@ and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
 
 | Method | Path | Body |
 | --- | --- | --- |
-| `POST` | `/internal/jobs/:id/progress` | `{ stage, progress, durationSeconds? }` |
+| `POST` | `/internal/jobs/:id/progress` | `{ stage, progress, sourceDurationSeconds? }` |
 | `POST` | `/internal/jobs/:id/clips` | `{ clips: [{ order, title?, reason?, score, startSeconds, endSeconds, fileName }] }` |
-| `POST` | `/internal/jobs/:id/complete` | `{ title?, thumbnailPath?, engine?, durationSeconds? }` |
+| `POST` | `/internal/jobs/:id/complete` | `{ title?, thumbnailPath?, engine? }` |
 | `POST` | `/internal/jobs/:id/fail` | `{ message }` |
 
 NestJS calls `POST {WORKER_URL}/internal/jobs` with
 `{ jobId, inputType, sourcePath, sourceUrl, options }`. `sourcePath` is relative
 to `DATA_DIR` (`jobs/<job-id>/source.<ext>`); media files are never sent over
-HTTP. The Worker may also receive `POST /internal/jobs/:id/cancel` when NestJS
+HTTP. `sourceDurationSeconds` is only used to enforce `MAX_VIDEO_MINUTES` and is
+not persisted, so the clip duration option (`durationSeconds`) is preserved.
+The Worker may also receive `POST /internal/jobs/:id/cancel` when NestJS
 stops a Job (for example a video longer than `MAX_VIDEO_MINUTES`).
 
 ### Environment

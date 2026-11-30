@@ -112,10 +112,12 @@ describe('Jobs (e2e)', () => {
     await rm(dataDir, { recursive: true, force: true });
   });
 
-  async function createUrlJob(): Promise<JobBody> {
+  async function createUrlJob(
+    extra: Record<string, unknown> = {},
+  ): Promise<JobBody> {
     const response = await request(app.getHttpServer())
       .post(apiUrl('/jobs'))
-      .send({ sourceUrl: 'https://example.com/video.mp4' })
+      .send({ sourceUrl: 'https://example.com/video.mp4', ...extra })
       .expect(201);
 
     const job = (response.body as { data: JobBody }).data;
@@ -548,7 +550,7 @@ describe('Jobs (e2e)', () => {
     process.env.WORKER_URL = workerUrl;
 
     try {
-      const job = await createUrlJob();
+      const job = await createUrlJob({ durationSeconds: 30 });
       const workerRequest = await waitForWorkerJob(job.id);
 
       expect(JSON.parse(workerRequest.body)).toMatchObject({
@@ -557,7 +559,7 @@ describe('Jobs (e2e)', () => {
         sourceUrl: 'https://example.com/video.mp4',
         sourcePath: null,
         options: {
-          durationSeconds: null,
+          durationSeconds: 30,
           language: null,
           aspectRatio: null,
         },
@@ -568,7 +570,7 @@ describe('Jobs (e2e)', () => {
       const progressResponse = await postInternal(`/jobs/${job.id}/progress`, {
         stage: 'transcribe',
         progress: 45,
-        durationSeconds: 300,
+        sourceDurationSeconds: 300,
       }).expect(200);
 
       expect(progressResponse.body).toMatchObject({ accepted: true });
@@ -606,7 +608,6 @@ describe('Jobs (e2e)', () => {
         title: 'Video uji',
         thumbnailPath: 'thumbnail.jpg',
         engine: 'ollama',
-        durationSeconds: 300,
       }).expect(200);
 
       expect(completeResponse.body).toMatchObject({ accepted: true });
@@ -618,7 +619,9 @@ describe('Jobs (e2e)', () => {
         progress: 100,
         title: 'Video uji',
         engine: 'ollama',
-        durationSeconds: 300,
+        // The user's clip duration option must not be overwritten by the
+        // source video duration reported by the Worker.
+        durationSeconds: 30,
         thumbnailUrl: apiUrl(`/jobs/${job.id}/thumbnail`),
       });
 
@@ -670,7 +673,7 @@ describe('Jobs (e2e)', () => {
       await postInternal(`/jobs/${job.id}/progress`, {
         stage: 'prepare',
         progress: 5,
-        durationSeconds: 61 * 60,
+        sourceDurationSeconds: 61 * 60,
       }).expect(200);
 
       const failed = await waitForJobStatus(job.id, 'error');

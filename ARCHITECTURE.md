@@ -88,9 +88,9 @@ Endpoint berikut bukan API publik frontend. Semuanya berada di luar prefix `/api
 | Endpoint | Arah | Fungsi |
 | --- | --- | --- |
 | `POST {WORKER_URL}/internal/jobs` | NestJS → Worker | Mengirim Job ID, lokasi sumber relatif terhadap `DATA_DIR`, URL sumber, dan opsi pemrosesan. |
-| `POST /internal/jobs/{id}/progress` | Worker → NestJS | Melaporkan `stage`, `progress`, dan opsional `durationSeconds`. |
+| `POST /internal/jobs/{id}/progress` | Worker → NestJS | Melaporkan `stage`, `progress`, dan opsional `sourceDurationSeconds`. |
 | `POST /internal/jobs/{id}/clips` | Worker → NestJS | Melaporkan klip hasil render (urutan, judul, alasan, skor, rentang waktu, nama file). |
-| `POST /internal/jobs/{id}/complete` | Worker → NestJS | Menandai Job selesai beserta judul, thumbnail, engine, dan durasi. |
+| `POST /internal/jobs/{id}/complete` | Worker → NestJS | Menandai Job selesai beserta judul, thumbnail, dan engine. |
 | `POST /internal/jobs/{id}/fail` | Worker → NestJS | Menandai Job gagal dengan pesan yang aman ditampilkan ke pengguna. |
 | `POST {WORKER_URL}/internal/jobs/{id}/cancel` | NestJS → Worker | Pembatalan best-effort, misalnya saat durasi video melebihi `MAX_VIDEO_MINUTES`. |
 
@@ -178,6 +178,7 @@ Relasi utama: satu Job memiliki nol atau lebih Clip. Setiap Clip terhubung ke te
 Catatan:
 - Nama tabel dan tipe kolom final mengikuti Prisma schema saat implementasi.
 - `stream_url` dan `download_url` dibentuk oleh API; keduanya bukan path file yang harus disimpan sebagai metadata.
+- `Job.durationSeconds` menyimpan opsi durasi klip dari pengguna. Durasi video sumber hanya dilaporkan Worker melalui `sourceDurationSeconds` untuk validasi `MAX_VIDEO_MINUTES` dan tidak disimpan.
 - Metadata Job dan Clip tidak dihapus otomatis dan tetap tersimpan meskipun antrean in-memory hilang saat restart.
 - Retry menghasilkan baris Job baru. Apakah Job baru menyimpan referensi ke Job asal belum ditentukan.
 

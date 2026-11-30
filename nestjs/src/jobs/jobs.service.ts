@@ -211,10 +211,10 @@ export class JobsService {
       return 'ignored';
     }
 
-    if (update.durationSeconds !== undefined) {
+    if (update.sourceDurationSeconds !== undefined) {
       const maxSeconds = env.maxVideoMinutes * 60;
 
-      if (update.durationSeconds > maxSeconds) {
+      if (update.sourceDurationSeconds > maxSeconds) {
         const failed = await this.markError(
           jobId,
           `Durasi video melebihi batas maksimal ${env.maxVideoMinutes} menit.`,
@@ -301,9 +301,6 @@ export class JobsService {
         ...(result.title !== undefined ? { title: result.title } : {}),
         ...(thumbnailPath !== undefined ? { thumbnailPath } : {}),
         ...(result.engine !== undefined ? { engine: result.engine } : {}),
-        ...(result.durationSeconds !== undefined
-          ? { durationSeconds: result.durationSeconds }
-          : {}),
       },
     });
 

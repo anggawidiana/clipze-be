@@ -277,7 +277,7 @@ describe('JobsService', () => {
       const result = await service.applyProgress(JOB_ID, {
         stage: 'prepare',
         progress: 5,
-        durationSeconds: 61 * 60,
+        sourceDurationSeconds: 61 * 60,
       });
 
       expect(result).toBe('duration-exceeded');
@@ -372,7 +372,6 @@ describe('JobsService', () => {
         title: 'Judul',
         thumbnailPath: 'thumbnail.jpg',
         engine: 'ollama',
-        durationSeconds: 120,
       });
 
       expect(accepted).toBe(true);
@@ -385,7 +384,6 @@ describe('JobsService', () => {
           title: 'Judul',
           thumbnailPath: 'thumbnail.jpg',
           engine: 'ollama',
-          durationSeconds: 120,
         }),
       });
     });

@@ -18,7 +18,7 @@ export class JobProgressDto implements JobProgressUpdate {
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'durationSeconds harus berupa bilangan bulat.' })
-  @Min(1, { message: 'durationSeconds minimal 1.' })
-  durationSeconds?: number;
+  @IsInt({ message: 'sourceDurationSeconds harus berupa bilangan bulat.' })
+  @Min(1, { message: 'sourceDurationSeconds minimal 1.' })
+  sourceDurationSeconds?: number;
 }

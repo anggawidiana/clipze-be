@@ -4,7 +4,7 @@ import type { JobStage } from '../generated/prisma/client.js';
 export interface JobProgressUpdate {
   stage: JobStage;
   progress: number;
-  durationSeconds?: number;
+  sourceDurationSeconds?: number;
 }
 
 /** A rendered Clip reported by the Worker. */
@@ -23,7 +23,6 @@ export interface JobCompletionResult {
   title?: string;
   thumbnailPath?: string;
   engine?: string;
-  durationSeconds?: number;
 }
 
 export type ProgressApplyResult = 'accepted' | 'ignored' | 'duration-exceeded';
