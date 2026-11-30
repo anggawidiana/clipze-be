@@ -49,7 +49,7 @@ export class WorkerDispatchService {
 
   constructor(
     @Inject(forwardRef(() => JobsService))
-    private readonly jobs: JobsService,
+    private readonly jobs: Pick<JobsService, 'startJob' | 'markError'>,
     private readonly registry: JobExecutionRegistry,
   ) {}
 

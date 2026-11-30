@@ -21,7 +21,7 @@ export class JobQueueService implements OnModuleDestroy {
 
   constructor(
     @Inject(forwardRef(() => WorkerDispatchService))
-    private readonly dispatcher: WorkerDispatchService,
+    private readonly dispatcher: Pick<WorkerDispatchService, 'dispatch'>,
   ) {}
 
   enqueue(jobId: string): void {

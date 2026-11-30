@@ -37,7 +37,7 @@ export class JobsService {
     private readonly prisma: PrismaService,
     private readonly files: JobFilesService,
     @Inject(forwardRef(() => JobQueueService))
-    private readonly queue: JobQueueService,
+    private readonly queue: Pick<JobQueueService, 'enqueue'>,
   ) {}
 
   async create(
