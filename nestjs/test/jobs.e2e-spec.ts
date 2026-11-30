@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
@@ -14,6 +16,13 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 const JOB_ID_PATTERN = /^[a-f0-9]{12}$/;
 const MISSING_JOB_ID = '000000000000';
 const MISSING_CLIP_ID = '00000000-0000-0000-0000-000000000000';
+const INTERNAL_TOKEN = 'e2e-internal-token';
+
+interface WorkerRequest {
+  method: string | undefined;
+  url: string | undefined;
+  body: string;
+}
 
 interface JobBody {
   id: string;
@@ -44,13 +53,41 @@ describe('Jobs (e2e)', () => {
   let app: INestApplication<App>;
   let prisma: PrismaService;
   let dataDir: string;
+  let workerServer: Server;
+  let workerUrl: string;
+  const workerRequests: WorkerRequest[] = [];
   const createdJobIds: string[] = [];
 
   const apiUrl = (path: string) => `/${env.apiPrefix}${path}`;
+  const internalUrl = (path: string) => `/internal${path}`;
 
   beforeAll(async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'clipze-jobs-e2e-'));
     process.env.DATA_DIR = dataDir;
+    process.env.INTERNAL_API_TOKEN = INTERNAL_TOKEN;
+
+    workerServer = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        workerRequests.push({
+          method: request.method,
+          url: request.url,
+          body: Buffer.concat(chunks).toString(),
+        });
+        response.statusCode = 200;
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ accepted: true }));
+      });
+    });
+
+    await new Promise<void>((resolve) => {
+      workerServer.listen(0, '127.0.0.1', resolve);
+    });
+    const address = workerServer.address() as AddressInfo;
+    workerUrl = `http://127.0.0.1:${address.port}`;
+
     const { AppModule } = await import('../src/app.module.js');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -63,11 +100,15 @@ describe('Jobs (e2e)', () => {
   });
 
   afterAll(async () => {
+    delete process.env.WORKER_URL;
+    delete process.env.INTERNAL_API_TOKEN;
+
     if (prisma) {
       await prisma.job.deleteMany({ where: { id: { in: createdJobIds } } });
     }
 
     await app?.close();
+    await new Promise<void>((resolve) => workerServer.close(() => resolve()));
     await rm(dataDir, { recursive: true, force: true });
   });
 
@@ -81,6 +122,50 @@ describe('Jobs (e2e)', () => {
     createdJobIds.push(job.id);
 
     return job;
+  }
+
+  async function waitForJobStatus(
+    jobId: string,
+    status: string,
+  ): Promise<JobBody> {
+    return vi.waitFor(
+      async () => {
+        const response = await request(app.getHttpServer())
+          .get(apiUrl(`/jobs/${jobId}`))
+          .expect(200);
+        const job = (response.body as { data: JobBody }).data;
+
+        expect(job.status).toBe(status);
+
+        return job;
+      },
+      { timeout: 5000, interval: 50 },
+    );
+  }
+
+  async function waitForWorkerJob(jobId: string): Promise<WorkerRequest> {
+    return vi.waitFor(
+      () => {
+        const found = workerRequests.find(
+          (entry) =>
+            entry.method === 'POST' &&
+            entry.url === '/internal/jobs' &&
+            entry.body.includes(`"jobId":"${jobId}"`),
+        );
+
+        expect(found).toBeDefined();
+
+        return found as WorkerRequest;
+      },
+      { timeout: 5000, interval: 50 },
+    );
+  }
+
+  function postInternal(path: string, body: object) {
+    return request(app.getHttpServer())
+      .post(internalUrl(path))
+      .set('x-internal-token', INTERNAL_TOKEN)
+      .send(body);
   }
 
   it('creates a Job from a public video URL', async () => {
@@ -456,6 +541,159 @@ describe('Jobs (e2e)', () => {
     expect(response.body as ErrorBody).toMatchObject({
       success: false,
       error: { code: 'CLIP_NOT_FOUND' },
+    });
+  });
+
+  it('processes a Job through the internal Worker callbacks', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const job = await createUrlJob();
+      const workerRequest = await waitForWorkerJob(job.id);
+
+      expect(JSON.parse(workerRequest.body)).toMatchObject({
+        jobId: job.id,
+        inputType: 'url',
+        sourceUrl: 'https://example.com/video.mp4',
+        sourcePath: null,
+        options: {
+          durationSeconds: null,
+          language: null,
+          aspectRatio: null,
+        },
+      });
+
+      await waitForJobStatus(job.id, 'running');
+
+      const progressResponse = await postInternal(`/jobs/${job.id}/progress`, {
+        stage: 'transcribe',
+        progress: 45,
+        durationSeconds: 300,
+      }).expect(200);
+
+      expect(progressResponse.body).toMatchObject({ accepted: true });
+
+      const progressDetail = await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}`))
+        .expect(200);
+      expect((progressDetail.body as { data: JobBody }).data).toMatchObject({
+        stage: 'transcribe',
+        progress: 45,
+      });
+
+      await writeFile(
+        join(dataDir, 'jobs', job.id, 'clip-01.mp4'),
+        Buffer.from('fake rendered clip'),
+      );
+
+      const clipsResponse = await postInternal(`/jobs/${job.id}/clips`, {
+        clips: [
+          {
+            order: 1,
+            title: 'Klip uji',
+            reason: 'Momen menarik.',
+            score: 8,
+            startSeconds: 1,
+            endSeconds: 11,
+            fileName: 'clip-01.mp4',
+          },
+        ],
+      }).expect(200);
+
+      expect(clipsResponse.body).toMatchObject({ accepted: true });
+
+      const completeResponse = await postInternal(`/jobs/${job.id}/complete`, {
+        title: 'Video uji',
+        thumbnailPath: 'thumbnail.jpg',
+        engine: 'ollama',
+        durationSeconds: 300,
+      }).expect(200);
+
+      expect(completeResponse.body).toMatchObject({ accepted: true });
+
+      const done = await waitForJobStatus(job.id, 'done');
+
+      expect(done).toMatchObject({
+        stage: 'done',
+        progress: 100,
+        title: 'Video uji',
+        engine: 'ollama',
+        durationSeconds: 300,
+        thumbnailUrl: apiUrl(`/jobs/${job.id}/thumbnail`),
+      });
+
+      const clips = done.clips as Array<{
+        order: number;
+        score: number;
+        streamUrl: string;
+      }>;
+
+      expect(clips).toHaveLength(1);
+      expect(clips[0]).toMatchObject({ order: 1, score: 8 });
+      expect(clips[0]?.streamUrl).toContain(`/jobs/${job.id}/clips/`);
+      expect(clips[0]?.streamUrl).toContain('/stream');
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
+  it('marks a Job as error when the Worker reports a failure', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const job = await createUrlJob();
+      await waitForWorkerJob(job.id);
+      await waitForJobStatus(job.id, 'running');
+
+      const response = await postInternal(`/jobs/${job.id}/fail`, {
+        message: 'Video tidak dapat diproses.',
+      }).expect(200);
+
+      expect(response.body).toMatchObject({ accepted: true });
+
+      const failed = await waitForJobStatus(job.id, 'error');
+
+      expect(failed.errorMessage).toBe('Video tidak dapat diproses.');
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
+  it('rejects a video longer than MAX_VIDEO_MINUTES', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const job = await createUrlJob();
+      await waitForWorkerJob(job.id);
+      await waitForJobStatus(job.id, 'running');
+
+      await postInternal(`/jobs/${job.id}/progress`, {
+        stage: 'prepare',
+        progress: 5,
+        durationSeconds: 61 * 60,
+      }).expect(200);
+
+      const failed = await waitForJobStatus(job.id, 'error');
+
+      expect(failed.errorMessage).toBe(
+        'Durasi video melebihi batas maksimal 60 menit.',
+      );
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
+  it('protects the internal Worker endpoints with the internal token', async () => {
+    const job = await createUrlJob();
+
+    const response = await request(app.getHttpServer())
+      .post(internalUrl(`/jobs/${job.id}/progress`))
+      .send({ stage: 'prepare', progress: 10 })
+      .expect(401);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: { code: 'INTERNAL_API_UNAUTHORIZED' },
     });
   });
 });

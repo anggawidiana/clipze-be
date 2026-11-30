@@ -39,6 +39,10 @@ interface PrismaMock {
     create: ReturnType<typeof vi.fn>;
     count: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  clip: {
+    upsert: ReturnType<typeof vi.fn>;
   };
   $transaction: ReturnType<typeof vi.fn>;
 }
@@ -50,6 +54,7 @@ describe('JobsService', () => {
     removeJobDir: ReturnType<typeof vi.fn>;
     moveUploadedFile: ReturnType<typeof vi.fn>;
     removeTempFile: ReturnType<typeof vi.fn>;
+    assertStoredFileName: ReturnType<typeof vi.fn>;
   };
   let queue: { enqueue: ReturnType<typeof vi.fn> };
   let service: JobsService;
@@ -61,6 +66,10 @@ describe('JobsService', () => {
         create: vi.fn(),
         count: vi.fn(),
         findMany: vi.fn(),
+        updateMany: vi.fn(),
+      },
+      clip: {
+        upsert: vi.fn(),
       },
       $transaction: vi.fn(async (operations: Promise<unknown>[]) =>
         Promise.all(operations),
@@ -71,6 +80,7 @@ describe('JobsService', () => {
       removeJobDir: vi.fn().mockResolvedValue(undefined),
       moveUploadedFile: vi.fn().mockResolvedValue('source.mp4'),
       removeTempFile: vi.fn().mockResolvedValue(undefined),
+      assertStoredFileName: vi.fn((fileName: string) => fileName),
     };
     queue = { enqueue: vi.fn() };
     service = new JobsService(
@@ -226,6 +236,182 @@ describe('JobsService', () => {
         limit: 20,
         total: 3,
         totalPages: 1,
+      });
+    });
+  });
+
+  describe('startJob', () => {
+    it('returns null when the Job is not queued', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.startJob(JOB_ID)).resolves.toBeNull();
+      expect(prisma.job.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('moves a queued Job to running', async () => {
+      const running = createJob({ status: 'running', stage: 'prepare' });
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+      prisma.job.findUnique.mockResolvedValue(running);
+
+      await expect(service.startJob(JOB_ID)).resolves.toBe(running);
+      expect(prisma.job.updateMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID, status: 'queued' },
+        data: expect.objectContaining({
+          status: 'running',
+          stage: 'prepare',
+          progress: 0,
+        }),
+      });
+    });
+
+    it('ignores an invalid Job id', async () => {
+      await expect(service.startJob('invalid')).resolves.toBeNull();
+      expect(prisma.job.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('applyProgress', () => {
+    it('fails the Job when the video exceeds MAX_VIDEO_MINUTES', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.applyProgress(JOB_ID, {
+        stage: 'prepare',
+        progress: 5,
+        durationSeconds: 61 * 60,
+      });
+
+      expect(result).toBe('duration-exceeded');
+      expect(prisma.job.updateMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID, status: { in: ['queued', 'running'] } },
+        data: expect.objectContaining({
+          status: 'error',
+          errorMessage: 'Durasi video melebihi batas maksimal 60 menit.',
+        }),
+      });
+    });
+
+    it('accepts a progress update for a running Job', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.applyProgress(JOB_ID, {
+        stage: 'transcribe',
+        progress: 40,
+      });
+
+      expect(result).toBe('accepted');
+      expect(prisma.job.updateMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID, status: 'running' },
+        data: { stage: 'transcribe', progress: 40 },
+      });
+    });
+
+    it('ignores progress for a Job that is not running', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.applyProgress(JOB_ID, { stage: 'render', progress: 80 }),
+      ).resolves.toBe('ignored');
+    });
+  });
+
+  describe('saveClips', () => {
+    it('upserts clips for a running Job', async () => {
+      prisma.job.findUnique.mockResolvedValue({ status: 'running' });
+      prisma.clip.upsert.mockResolvedValue({});
+
+      const accepted = await service.saveClips(JOB_ID, [
+        {
+          order: 1,
+          title: 'Klip',
+          reason: 'Alasan',
+          score: 8,
+          startSeconds: 0,
+          endSeconds: 10,
+          fileName: 'clip-01.mp4',
+        },
+      ]);
+
+      expect(accepted).toBe(true);
+      expect(files.assertStoredFileName).toHaveBeenCalledWith('clip-01.mp4');
+      expect(prisma.clip.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { jobId_order: { jobId: JOB_ID, order: 1 } },
+        }),
+      );
+    });
+
+    it('ignores clips for a Job that is not running', async () => {
+      prisma.job.findUnique.mockResolvedValue({ status: 'done' });
+
+      await expect(service.saveClips(JOB_ID, [])).resolves.toBe(false);
+      expect(prisma.clip.upsert).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid clip range', async () => {
+      prisma.job.findUnique.mockResolvedValue({ status: 'running' });
+
+      await expect(
+        service.saveClips(JOB_ID, [
+          {
+            order: 1,
+            score: 8,
+            startSeconds: 10,
+            endSeconds: 10,
+            fileName: 'clip-01.mp4',
+          },
+        ]),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('markDone', () => {
+    it('stores the final metadata and completes the Job', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      const accepted = await service.markDone(JOB_ID, {
+        title: 'Judul',
+        thumbnailPath: 'thumbnail.jpg',
+        engine: 'ollama',
+        durationSeconds: 120,
+      });
+
+      expect(accepted).toBe(true);
+      expect(prisma.job.updateMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID, status: 'running' },
+        data: expect.objectContaining({
+          status: 'done',
+          stage: 'done',
+          progress: 100,
+          title: 'Judul',
+          thumbnailPath: 'thumbnail.jpg',
+          engine: 'ollama',
+          durationSeconds: 120,
+        }),
+      });
+    });
+  });
+
+  describe('markError', () => {
+    it('trims and caps the error message', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.markError(JOB_ID, `  ${'x'.repeat(600)}  `);
+
+      const call = prisma.job.updateMany.mock.calls[0]?.[0] as {
+        data: { errorMessage: string };
+      };
+
+      expect(call.data.errorMessage).toHaveLength(500);
+    });
+
+    it('falls back to a default message when the message is empty', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.markError(JOB_ID, '   ');
+
+      expect(prisma.job.updateMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID, status: { in: ['queued', 'running'] } },
+        data: expect.objectContaining({ errorMessage: 'Job gagal diproses.' }),
       });
     });
   });
