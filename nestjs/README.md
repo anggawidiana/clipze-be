@@ -113,9 +113,36 @@ Optional processing options:
 Retry is a new `POST /api/jobs` request. The failed Job is left unchanged.
 
 Uploads are written to `DATA_DIR/tmp` first and moved to
-`DATA_DIR/jobs/<job-id>/source.<ext>` after validation. The Python Worker
-integration is not implemented yet, so created Jobs remain `queued` until the
-internal Worker contract is decided.
+`DATA_DIR/jobs/<job-id>/source.<ext>` after validation.
+
+### Job lifecycle
+
+`POST /api/jobs` stores the Job as `queued` and adds it to the in-memory queue,
+which processes one Job at a time. When `WORKER_URL` is set, NestJS moves the
+Job to `running` and calls the Python Worker. Without `WORKER_URL`, Jobs stay
+`queued` and a warning is logged.
+
+The queue waits for the Worker's terminal callback before starting the next
+Job, so a Worker that never reports back is failed by
+`WORKER_JOB_TIMEOUT_MS`.
+
+### Internal Worker API
+
+These endpoints are not public API: they are mounted outside the `/api` prefix
+and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
+
+| Method | Path | Body |
+| --- | --- | --- |
+| `POST` | `/internal/jobs/:id/progress` | `{ stage, progress, durationSeconds? }` |
+| `POST` | `/internal/jobs/:id/clips` | `{ clips: [{ order, title?, reason?, score, startSeconds, endSeconds, fileName }] }` |
+| `POST` | `/internal/jobs/:id/complete` | `{ title?, thumbnailPath?, engine?, durationSeconds? }` |
+| `POST` | `/internal/jobs/:id/fail` | `{ message }` |
+
+NestJS calls `POST {WORKER_URL}/internal/jobs` with
+`{ jobId, inputType, sourcePath, sourceUrl, options }`. `sourcePath` is relative
+to `DATA_DIR` (`jobs/<job-id>/source.<ext>`); media files are never sent over
+HTTP. The Worker may also receive `POST /internal/jobs/:id/cancel` when NestJS
+stops a Job (for example a video longer than `MAX_VIDEO_MINUTES`).
 
 ### Environment
 
@@ -126,8 +153,16 @@ internal Worker contract is decided.
 | `API_PREFIX` | `api` | Global route prefix |
 | `CORS_ORIGIN` | `*` | Allowed origin(s), comma separated |
 | `MAX_UPLOAD_MB` | `500` | Maximum upload size |
+| `MAX_VIDEO_MINUTES` | `60` | Maximum source video duration |
 | `DATA_DIR` | `../data` | Runtime job files, relative to `nestjs/` |
-| `WORKER_URL` | - | Reserved for the internal Worker integration |
+| `WORKER_URL` | - | Internal Python Worker base URL |
+| `INTERNAL_API_TOKEN` | - | Shared token for the internal Worker endpoints |
+| `WORKER_DISPATCH_TIMEOUT_MS` | `15000` | Timeout for the dispatch request |
+| `WORKER_JOB_TIMEOUT_MS` | `3600000` | Maximum time to wait for a Job to finish |
+
+The Python Worker reads its own variables (`WHISPER_MODEL`, `WHISPER_COMPUTE`,
+`LLM_BACKEND`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`) and must use Ollama for the
+MVP analysis.
 
 ## Compile and run the project
 

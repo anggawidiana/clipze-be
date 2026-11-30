@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
 
 Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
 
@@ -79,17 +79,32 @@ NestJS menjadi satu-satunya backend yang berkomunikasi dengan frontend. Python W
 | `GET /api/jobs/{id}` | Mengambil status, progress, dan hasil satu Job. Digunakan frontend untuk polling. |
 | Stream, unduhan satu klip, dan unduhan ZIP | Akses file hasil render yang disediakan NestJS. Path dan bentuk endpoint final mengikuti implementasi. |
 
-Detail `GET /api/jobs` (pagination, urutan, filter, dan field respons) belum ditetapkan.
+Detail `GET /api/jobs`: implementasi saat ini mendukung pagination `page`/`limit` (bawaan 1/20, maksimum 100) dan mengurutkan Job terbaru lebih dulu. Field respons mengikuti mapper pada implementasi.
+
+### Endpoint internal NestJS–Worker
+
+Endpoint berikut bukan API publik frontend. Semuanya berada di luar prefix `/api` dan memerlukan header `X-Internal-Token` yang cocok dengan `INTERNAL_API_TOKEN`. Bila token belum dikonfigurasi, endpoint gagal tertutup (401).
+
+| Endpoint | Arah | Fungsi |
+| --- | --- | --- |
+| `POST {WORKER_URL}/internal/jobs` | NestJS → Worker | Mengirim Job ID, lokasi sumber relatif terhadap `DATA_DIR`, URL sumber, dan opsi pemrosesan. |
+| `POST /internal/jobs/{id}/progress` | Worker → NestJS | Melaporkan `stage`, `progress`, dan opsional `durationSeconds`. |
+| `POST /internal/jobs/{id}/clips` | Worker → NestJS | Melaporkan klip hasil render (urutan, judul, alasan, skor, rentang waktu, nama file). |
+| `POST /internal/jobs/{id}/complete` | Worker → NestJS | Menandai Job selesai beserta judul, thumbnail, engine, dan durasi. |
+| `POST /internal/jobs/{id}/fail` | Worker → NestJS | Menandai Job gagal dengan pesan yang aman ditampilkan ke pengguna. |
+| `POST {WORKER_URL}/internal/jobs/{id}/cancel` | NestJS → Worker | Pembatalan best-effort, misalnya saat durasi video melebihi `MAX_VIDEO_MINUTES`. |
+
+Payload dispatch: `{ jobId, inputType, sourcePath, sourceUrl, options: { durationSeconds, language, aspectRatio } }`. `sourcePath` berbentuk `jobs/<job-id>/source.<ext>` dan relatif terhadap `DATA_DIR`; file media tidak dikirim sebagai payload HTTP.
 
 ### Alur pemrosesan
 
 1. React mengirim file video (`multipart/form-data`) atau URL video beserta opsi ke `POST /api/jobs`.
 2. NestJS memvalidasi input, membuat Job ID 12 karakter heksadesimal, menyimpan metadata Job di PostgreSQL, dan menyimpan file upload ke direktori Job bila input berupa file.
 3. NestJS memasukkan Job ke antrean in-memory. Antrean memproses satu Job pada satu waktu.
-4. NestJS memberikan instruksi pemrosesan kepada Python Worker melalui komunikasi internal HTTP. Kontrak endpoint, payload, dan autentikasi internal masih perlu ditetapkan.
+4. NestJS memberikan instruksi pemrosesan kepada Python Worker melalui komunikasi internal HTTP sesuai kontrak pada bagian ini (endpoint internal dan autentikasi token).
 5. Python Worker menjalankan pipeline: mengunduh sumber dengan yt-dlp bila input berupa URL, mentranskripsi dengan Whisper, memilih momen menggunakan Ollama, lalu merender klip dengan FFmpeg.
 6. Worker membaca dan menulis file melalui local filesystem bersama pada `data/jobs/<job-id>`. Video tidak perlu dikirim sebagai payload HTTP antarlayanan.
-7. Worker mengirim pembaruan status, progress, dan hasil kepada NestJS melalui internal HTTP. NestJS memperbarui metadata Job dan Clip di PostgreSQL.
+7. Worker mengirim pembaruan status, progress, dan hasil kepada NestJS melalui endpoint internal. NestJS memperbarui metadata Job dan Clip di PostgreSQL dan menandai Job `done` atau `error`.
 8. React melakukan polling `GET /api/jobs/{id}` untuk mengambil status dan hasil. NestJS menyediakan stream, unduhan satu klip, dan unduhan ZIP.
 
 ### Alur My Projects
@@ -138,7 +153,7 @@ Retry tidak mengulang Job yang gagal. Retry membuat Job baru melalui `POST /api/
 
 **Name:** In-memory Job Queue
 
-**Description:** Antrean sederhana yang dikelola oleh NestJS untuk menahan Job yang menunggu diproses. MVP memproses satu Job pada satu waktu. Antrean bersifat in-memory dan bukan penyimpanan persisten. Jika server restart, antrean tidak otomatis dipulihkan. Metadata Job tetap tersimpan di PostgreSQL, tetapi kebijakan untuk Job berstatus `queued` atau `running` yang terputus saat restart masih menjadi open question.
+**Description:** Antrean sederhana yang dikelola oleh NestJS untuk menahan Job yang menunggu diproses. MVP memproses satu Job pada satu waktu. Antrean bersifat in-memory dan bukan penyimpanan persisten. Karena Worker melaporkan hasil secara asinkron, antrean menunggu callback terminal (`complete` atau `fail`) sebelum memproses Job berikutnya, dengan batas waktu `WORKER_JOB_TIMEOUT_MS`. Jika server restart, antrean tidak otomatis dipulihkan; Job berstatus `queued` atau `running` yang terputus dibiarkan apa adanya dan tidak di-resume otomatis pada MVP. Metadata Job tetap tersimpan di PostgreSQL.
 
 **Technologies:** In-memory queue di dalam aplikasi NestJS. Library khusus tidak ditetapkan dalam PRD.
 
@@ -224,7 +239,7 @@ Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clip
 
 **Purpose:** Komunikasi service-to-service untuk mengirim instruksi pemrosesan dari NestJS ke Worker dan mengirim update status/progress/hasil dari Worker ke NestJS.
 
-**Integration Method:** Internal HTTP. Path endpoint, autentikasi internal, timeout, dan format payload final belum ditetapkan dan harus diputuskan saat implementasi.
+**Integration Method:** Internal HTTP. NestJS memanggil `POST {WORKER_URL}/internal/jobs` dengan payload `{ jobId, inputType, sourcePath, sourceUrl, options }`. Worker melapor ke `POST /internal/jobs/{id}/progress`, `/clips`, `/complete`, dan `/fail`. Semua endpoint internal memerlukan header `X-Internal-Token` yang cocok dengan `INTERNAL_API_TOKEN` dan berada di luar prefix `/api`. Timeout dispatch menggunakan `WORKER_DISPATCH_TIMEOUT_MS`; batas total pemrosesan menggunakan `WORKER_JOB_TIMEOUT_MS`. Pembatalan best-effort dikirim ke `POST {WORKER_URL}/internal/jobs/{id}/cancel`.
 
 ## 6. Deployment & Infrastructure
 
@@ -243,15 +258,9 @@ Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clip
 
 **Monitoring & Logging:** Belum ditentukan secara spesifik. PRD mensyaratkan kegagalan Job memiliki pesan yang jelas dan error Job tidak membuat server berhenti. Implementasi logging dan monitoring perlu ditetapkan.
 
-**Configuration:** Environment variable yang disebut dalam PRD meliputi:
-- `MAX_UPLOAD_MB`
-- `MAX_VIDEO_MINUTES`
-- `LLM_BACKEND`
-- `WHISPER_MODEL`
-- `WHISPER_COMPUTE`
-- `LLM_CHUNK_CHARS`
-- `LLM_NUM_CTX`
-- `DATA_DIR`
+**Configuration:** Environment variable yang digunakan:
+- NestJS: `MAX_UPLOAD_MB`, `MAX_VIDEO_MINUTES` (bawaan 60), `DATA_DIR`, `WORKER_URL`, `INTERNAL_API_TOKEN`, `WORKER_DISPATCH_TIMEOUT_MS` (bawaan 15000), `WORKER_JOB_TIMEOUT_MS` (bawaan 3600000), `API_PREFIX`, `PORT`, `CORS_ORIGIN`.
+- Python Worker: `LLM_BACKEND`, `WHISPER_MODEL`, `WHISPER_COMPUTE`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`, serta ambang skor klip.
 
 `JOB_TTL_HOURS` tidak lagi menjadi bagian konfigurasi MVP karena Job dan hasilnya tidak dihapus otomatis.
 
@@ -270,12 +279,12 @@ PRD belum menetapkan mekanisme keamanan secara lengkap. Hal-hal berikut merupaka
 
 **Authorization:** Tidak ada pemisahan Job berdasarkan user. Siapa pun yang dapat mengakses API melihat semua Job melalui `GET /api/jobs` dan dapat mengakses stream/unduhan klip dari Job mana pun. Hal ini sejalan dengan model aplikasi yang dijalankan pemilik di komputernya sendiri; bila API dapat dijangkau dari luar mesin tersebut, akses perlu dibatasi di tingkat jaringan atau infrastruktur (belum ditentukan).
 
-**Service-to-Service Security:** Endpoint internal NestJS–Worker perlu memiliki mekanisme autentikasi internal. Jenis mekanisme dan pengelolaan secret belum diputuskan.
+**Service-to-Service Security:** Endpoint internal NestJS–Worker menggunakan shared token `INTERNAL_API_TOKEN` melalui header `X-Internal-Token`. Bila token belum dikonfigurasi, endpoint internal gagal tertutup (401). Mekanisme rotasi secret dan TLS internal belum ditentukan.
 
 **Data Encryption:** Kebijakan enkripsi saat transit dan saat tersimpan belum ditentukan. Detail TLS untuk komunikasi internal maupun akses frontend juga belum ditentukan.
 
 **Input Validation:**
-- Validasi file dan format input.
+- Validasi file dan format input (MIME dan ekstensi di NestJS; konten video diperiksa Worker dengan ffprobe pada stage `prepare`).
 - URL sumber harus menggunakan HTTP/HTTPS.
 - Validasi opsi durasi, bahasa, dan aspect ratio.
 - Batas ukuran upload menggunakan `MAX_UPLOAD_MB`.
@@ -288,7 +297,7 @@ PRD belum menetapkan mekanisme keamanan secara lengkap. Hal-hal berikut merupaka
 - Karena tidak ada pembersihan otomatis, pertumbuhan penggunaan disk perlu dipantau secara operasional.
 - Batas pemrosesan satu Job pada satu waktu membantu membatasi penggunaan resource pada MVP.
 
-Detail implementasi perlindungan path traversal, pembatasan akses jaringan saat mengambil URL, validasi file berdasarkan konten, dan hardening proses Worker belum dijelaskan dalam PRD dan perlu ditetapkan saat implementasi.
+Detail implementasi pembatasan akses jaringan saat mengambil URL dan hardening proses Worker belum dijelaskan dalam PRD dan perlu ditetapkan saat implementasi. Perlindungan path traversal diterapkan dengan hanya menerima nama file tunggal (tanpa direktori) untuk file yang disimpan di direktori Job, dan validasi file berdasarkan konten didelegasikan ke ffprobe di Worker.
 
 ## 8. Development & Testing Environment
 
@@ -315,9 +324,9 @@ Detail implementasi perlindungan path traversal, pembatasan akses jaringan saat 
 
 Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan. Ini bukan komitmen implementasi yang sudah dijadwalkan.
 
-1. **Worker communication contract:** Tetapkan endpoint internal, payload, autentikasi service-to-service, timeout, dan format progress/error antara NestJS dan Python Worker.
-2. **Restart recovery:** Tentukan perlakuan Job `queued` atau `running` ketika NestJS atau Worker restart. Antrean persisten tidak termasuk scope MVP.
-3. **Job list API (`GET /api/jobs`):** Tetapkan field respons, urutan default, serta kebutuhan pagination atau filter. Karena Job tidak dihapus otomatis, daftar akan terus bertambah.
+1. **Worker communication contract (diputuskan 29 November 2026):** Endpoint internal, payload dispatch, autentikasi `INTERNAL_API_TOKEN`, dan timeout telah ditetapkan (lihat §2 dan §5.5). Format pesan error Worker mengikuti `{ message }` pada endpoint `/fail`.
+2. **Restart recovery (diputuskan 29 November 2026):** Job `queued` atau `running` yang terputus saat NestJS atau Worker restart dibiarkan apa adanya; tidak ada auto-resume pada MVP. Antrean persisten tidak termasuk scope.
+3. **Job list API (`GET /api/jobs`, diputuskan 29 November 2026):** Respons menggunakan pagination `page`/`limit` (maksimum 100), urutan `createdAt` menurun, dan field mengikuti mapper implementasi. Filter tambahan belum disediakan.
 4. **Retry semantics:** Tetapkan data apa yang dikirim saat retry (khususnya untuk input file upload, karena `source.*` dihapus setelah render selesai), serta apakah Job baru menyimpan referensi ke Job asal.
 5. **Disk growth & manual deletion:** Job dan hasilnya tidak dihapus otomatis, sehingga penggunaan disk terus bertambah. Tentukan apakah dan bagaimana pengguna dapat menghapus Job secara manual, serta menjaga konsistensi penghapusan direktori Job dan metadata PostgreSQL bila fitur itu ditambahkan.
 6. **LLM failure handling:** Tetapkan perilaku ketika respons Ollama rusak atau seluruh item hasil analisis tidak valid. Fallback heuristik tidak termasuk scope MVP.
@@ -338,7 +347,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 
 **Primary Contact/Team:** Tidak tercantum dalam PRD.
 
-**Date of Last Update:** 2026-11-24
+**Date of Last Update:** 2026-11-29
 
 ## 11. Glossary / Acronyms
 
