@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from clipze_worker.models import (
+    ClipCallback,
+    ClipsCallback,
+    FailCallback,
+    JobOptions,
+    JobPayload,
+    ProgressCallback,
+)
+
+
+def test_upload_payload_is_valid() -> None:
+    payload = JobPayload(
+        jobId="abcdef123456",
+        inputType="upload",
+        sourcePath="jobs/abcdef123456/source.mp4",
+        options={
+            "durationSeconds": 30,
+            "language": "id",
+            "aspectRatio": "9:16",
+        },
+    )
+
+    assert payload.sourceUrl is None
+    assert payload.options.durationSeconds == 30
+
+
+def test_url_payload_is_valid() -> None:
+    payload = JobPayload(
+        jobId="abcdef123456",
+        inputType="url",
+        sourceUrl="https://example.com/video",
+    )
+
+    assert payload.sourcePath is None
+    assert payload.options.durationSeconds is None
+
+
+def test_upload_requires_only_source_path() -> None:
+    with pytest.raises(ValidationError):
+        JobPayload(
+            jobId="abcdef123456",
+            inputType="upload",
+            sourceUrl="https://example.com/video",
+        )
+
+
+def test_url_requires_only_source_url() -> None:
+    with pytest.raises(ValidationError):
+        JobPayload(
+            jobId="abcdef123456",
+            inputType="url",
+            sourcePath="jobs/abcdef123456/source.mp4",
+        )
+
+
+def test_job_id_must_be_twelve_hex_characters() -> None:
+    with pytest.raises(ValidationError):
+        JobPayload(
+            jobId="not-a-job",
+            inputType="url",
+            sourceUrl="https://example.com/video",
+        )
+
+
+def test_source_url_must_be_http_or_https() -> None:
+    with pytest.raises(ValidationError):
+        JobPayload(
+            jobId="abcdef123456",
+            inputType="url",
+            sourceUrl="ftp://example.com/video",
+        )
+
+
+def test_duration_option_is_limited_to_presets() -> None:
+    with pytest.raises(ValidationError):
+        JobOptions(durationSeconds=45)
+
+
+def test_clip_file_name_must_be_plain() -> None:
+    for value in ("../clip.mp4", "sub/clip.mp4", "sub\\clip.mp4", ".."):
+        with pytest.raises(ValidationError):
+            ClipCallback(
+                order=1,
+                score=8,
+                startSeconds=0,
+                endSeconds=10,
+                fileName=value,
+            )
+
+
+def test_clip_range_must_be_positive() -> None:
+    with pytest.raises(ValidationError):
+        ClipCallback(
+            order=1,
+            score=8,
+            startSeconds=10,
+            endSeconds=10,
+            fileName="clip-01.mp4",
+        )
+
+
+def test_clips_callback_requires_at_least_one_clip() -> None:
+    with pytest.raises(ValidationError):
+        ClipsCallback(clips=[])
+
+
+def test_fail_message_is_limited_to_500_characters() -> None:
+    with pytest.raises(ValidationError):
+        FailCallback(message="x" * 501)
+
+
+def test_progress_stage_is_limited_to_pipeline_stages() -> None:
+    with pytest.raises(ValidationError):
+        ProgressCallback(stage="done", progress=100)
