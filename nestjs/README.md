@@ -163,8 +163,46 @@ stops a Job (for example a video longer than `MAX_VIDEO_MINUTES`).
 | `WORKER_JOB_TIMEOUT_MS` | `3600000` | Maximum time to wait for a Job to finish |
 
 The Python Worker reads its own variables (`WHISPER_MODEL`, `WHISPER_COMPUTE`,
-`LLM_BACKEND`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`) and must use Ollama for the
-MVP analysis.
+`LLM_BACKEND`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`, `OLLAMA_MODEL`,
+`OLLAMA_URL`, `CLIP_MIN_SCORE`, and others) and must use Ollama for the MVP
+analysis. See `worker/README.md` for the complete list.
+
+## Run the Python Worker
+
+The Worker is a separate FastAPI service. It must run with the same
+`INTERNAL_API_TOKEN` and `DATA_DIR` as NestJS, and the same `DATA_DIR` must be
+reachable from both processes.
+
+```powershell
+cd ..\worker
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+Copy-Item .env.example .env
+# edit .env: set INTERNAL_API_TOKEN and OLLAMA_MODEL
+.\.venv\Scripts\python.exe -m clipze_worker
+```
+
+Then set in `nestjs/.env`:
+
+```dotenv
+WORKER_URL=http://localhost:8000
+INTERNAL_API_TOKEN=change-me
+```
+
+Requirements on the Worker host: `ffmpeg`/`ffprobe` on `PATH`, a local Ollama
+server with the configured model pulled, and internet access for `yt-dlp` when
+URL input is used. Whisper models are downloaded by `faster-whisper` on first
+use.
+
+Check that the Worker is reachable:
+
+```bash
+$ curl http://localhost:8000/health
+{"status":"ok"}
+```
+
+`GET /health` is public; every other Worker endpoint requires
+`X-Internal-Token`.
 
 ## Compile and run the project
 

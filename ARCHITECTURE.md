@@ -1,12 +1,12 @@
 # Architecture Overview
 
-Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
 
 Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
 
 ## 1. Project Structure
 
-Repository `clipze-be` menampung dua komponen backend: aplikasi NestJS dan Python Worker. Struktur NestJS di bawah mencerminkan struktur proyek yang sudah ada; folder Worker merupakan komponen yang direncanakan PRD dan belum ada pada struktur saat ini.
+Repository `clipze-be` menampung dua komponen backend: aplikasi NestJS dan Python Worker. Kedua struktur di bawah mencerminkan proyek yang sudah ada.
 
 ```text
 clipze-be/
@@ -19,22 +19,37 @@ clipze-be/
 │   ├── tsconfig.json
 │   ├── tsconfig.build.json
 │   └── vitest.config.ts
-├── worker/                          # Python Worker (direncanakan; belum ada saat ini)
-│   └── Struktur internal belum ditentukan
+├── worker/                          # Python Worker (FastAPI)
+│   ├── src/clipze_worker/
+│   │   ├── app.py                   # Factory FastAPI, route internal, lifespan
+│   │   ├── auth.py                  # Validasi X-Internal-Token
+│   │   ├── config.py                # Settings dari environment variable
+│   │   ├── models.py                # Model Pydantic kontrak dispatch/callback
+│   │   ├── nestjs.py                # Callback client + retry/backoff
+│   │   ├── paths.py                 # Path Job yang aman + cleanup file
+│   │   ├── progress.py              # Pemetaan progress per stage
+│   │   ├── protocols.py             # Protocol callback
+│   │   ├── runner.py                # Antrean single-thread + cancel registry
+│   │   └── pipeline/                # prepare, transcribe, analyze, render
+│   ├── tests/                       # pytest: unit, kontrak, orchestration, ffmpeg
+│   ├── pyproject.toml
+│   ├── .env.example
+│   └── README.md
 ├── data/                            # Lokasi file runtime (dapat diatur melalui DATA_DIR)
 │   └── jobs/
 │       └── <job-id>/
 │           ├── source.*             # File sumber; dihapus setelah render selesai
 │           ├── transcript.json
-│           └── file klip hasil render
+│           ├── clip-01.mp4 ...
+│           └── thumbnail.jpg
 ├── .gitignore
 └── README.md
 ```
 
 Catatan:
 - `nestjs/` adalah aplikasi NestJS yang sudah ada di repository.
-- `worker/` direncanakan sebagai proses/service Python terpisah. Struktur internal finalnya belum ditentukan.
-- `data/jobs/<job-id>` adalah pola direktori file runtime. Lokasi root data dikonfigurasi melalui `DATA_DIR`; nilai bawaan final mengikuti implementasi.
+- `worker/` adalah proses/service Python terpisah dengan FastAPI + uvicorn. Struktur modul di atas adalah struktur implementasi saat ini.
+- `data/jobs/<job-id>` adalah pola direktori file runtime. Lokasi root data dikonfigurasi melalui `DATA_DIR`; NestJS dan Worker harus menunjuk direktori yang sama.
 - Direktori Job tidak dihapus otomatis (lihat bagian 6, Cleanup & Retention).
 - Frontend tidak berada di repository ini.
 - Folder `common/`, `scripts/`, konfigurasi CI/CD, dan Dockerfile belum dinyatakan sebagai bagian struktur yang diputuskan.
@@ -143,9 +158,19 @@ Retry tidak mengulang Job yang gagal. Retry membuat Job baru melalui `POST /api/
 
 **Name:** Python Worker
 
-**Description:** Proses/service terpisah yang menjalankan pipeline pemrosesan media dan AI untuk sebuah Job. Worker menerima Job ID, lokasi file sumber, dan opsi pemrosesan dari NestJS melalui mekanisme internal HTTP yang kontrak finalnya masih perlu ditetapkan. Worker mengakses direktori file bersama, menghasilkan transkrip dan video klip, lalu melaporkan status, progress, dan hasil ke NestJS melalui internal HTTP. Worker tidak menjadi API publik bagi frontend.
+**Description:** Proses/service terpisah (FastAPI + uvicorn) yang menjalankan pipeline pemrosesan media dan AI untuk sebuah Job. Worker menerima Job ID, lokasi file sumber, dan opsi pemrosesan dari NestJS melalui internal HTTP, mengakses direktori file bersama, menghasilkan transkrip dan video klip, lalu melaporkan status, progress, dan hasil ke NestJS. Worker tidak menjadi API publik bagi frontend dan tidak mengakses PostgreSQL.
 
-**Technologies:** Python, Whisper untuk transkripsi dengan timestamp per kata, Ollama untuk analisis LLM lokal, FFmpeg/ffprobe untuk pemrosesan dan pemeriksaan video, serta yt-dlp untuk mengunduh video dari URL publik.
+Perilaku implementasi saat ini:
+
+- `POST /internal/jobs` memvalidasi payload dengan Pydantic, memasukkannya ke antrean, dan langsung membalas `202 {"accepted": true}`. Job diproses pada background thread satu per satu. Dispatch duplikat untuk Job yang masih aktif ditolak dengan `409`.
+- `POST /internal/jobs/{id}/cancel` menandai Job agar berhenti secara best-effort. Proses FFmpeg/yt-dlp yang sedang berjalan dihentikan dan file sementara dibersihkan.
+- Pipeline berjalan berurutan: `prepare` (resolve/unduh sumber, ffprobe), `transcribe` (ekstraksi audio, Whisper dengan word timestamp, tulis `transcript.json`), `analyze` (chunking transkrip, Ollama, validasi, scoring), lalu `render` (FFmpeg per klip, verifikasi ffprobe, thumbnail).
+- Progress dipetakan ke skala 0–100: `prepare` 0–10, `transcribe` 10–45, `analyze` 45–65, `render` 65–98; callback `complete` menetapkan 100. Update bersifat monoton dan hanya dikirim saat nilai integer berubah.
+- `sourceDurationSeconds` dikirim saat `prepare` selesai dan hanya dipakai NestJS untuk validasi `MAX_VIDEO_MINUTES`.
+- Callback ke NestJS memakai retry eksponensial untuk error jaringan/5xx (bawaan 3 retry setelah percobaan pertama) dan tidak mengulang pada 4xx. Bila NestJS menolak progress/clips, Worker berhenti memproses Job tersebut.
+- Kegagalan yang diharapkan menghasilkan pesan aman berbahasa Indonesia melalui `/fail`; detail internal hanya masuk log.
+
+**Technologies:** Python 3.11+, FastAPI, uvicorn, httpx, pydantic-settings, faster-whisper, Ollama (via HTTP), FFmpeg/ffprobe, yt-dlp.
 
 **Deployment:** Berjalan sebagai proses/service terpisah dari NestJS. Detail process manager, container, dan target host belum ditentukan dalam PRD.
 
@@ -191,10 +216,11 @@ Catatan:
 **Purpose:** Menyimpan file sumber sementara, transkrip, thumbnail, dan MP4 hasil render untuk setiap Job. Direktori Job menggunakan pola `data/jobs/<job-id>`.
 
 **Key Files:**
-- `source.*`: file video sumber; dihapus setelah proses render selesai.
-- `transcript.json`: hasil transkripsi.
-- File thumbnail: digunakan untuk representasi Job; detail nama/path final belum ditentukan.
-- File MP4 hasil render: disimpan pada direktori Job dan tidak dihapus otomatis.
+- `source.*`: file video sumber; dihapus setelah proses render berhasil. Pada Job gagal, file sumber dipertahankan untuk keperluan debugging.
+- `transcript.json`: hasil transkripsi Whisper dengan segmen dan word timestamp; dipertahankan.
+- `clip-01.mp4`, `clip-02.mp4`, ...: MP4 hasil render, diurutkan berdasarkan skor menurun; dipertahankan dan tidak dihapus otomatis.
+- `thumbnail.jpg`: thumbnail dari klip dengan skor tertinggi; dipertahankan.
+- File sementara seperti `audio.wav`, `*.progress`, `*.part`, `*.ytdl`, dan `*.tmp` dibersihkan otomatis.
 
 Path yang disimpan sebagai metadata, bila diperlukan, sebaiknya relatif terhadap direktori data dan tidak bergantung pada absolute path mesin tertentu. API menyediakan akses file kepada frontend sehingga frontend tidak perlu mengetahui path filesystem.
 
@@ -222,7 +248,16 @@ Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clip
 
 **Purpose:** Menjalankan LLM lokal untuk menganalisis transkrip dan memilih momen berpotensi viral. Ollama merupakan satu-satunya mesin analisis AI pada scope MVP; fallback heuristik dan LLM non-lokal berada di luar scope.
 
-**Integration Method:** Python Worker berkomunikasi dengan server Ollama lokal. Server harus berjalan dan model yang dibutuhkan harus tersedia.
+**Integration Method:** Python Worker berkomunikasi dengan server Ollama lokal melalui HTTP (`/api/chat`) dan meminta output JSON. Server harus berjalan dan model yang dibutuhkan harus tersedia; `OLLAMA_MODEL` wajib diisi.
+
+Aturan pemilihan klip yang diterapkan Worker:
+
+- Preset durasi: `15` → 15–30 detik, `30` → 30–60 detik, `60` → 60–90 detik, tidak diisi → 30–60 detik.
+- Rentang klip di-snap ke word timestamp Whisper, dengan toleransi durasi `0.7 × minimum` sampai `1.3 × maksimum`.
+- Klip yang tumpang tindih dibuang dengan mempertahankan skor tertinggi.
+- Klip dengan skor di bawah `CLIP_MIN_SCORE` (bawaan 7) dibuang.
+- Urutan klip mengikuti skor menurun; judul Job diambil dari klip berskor tertinggi.
+- Jumlah klip mengikuti isi video dan ambang skor, bukan input jumlah klip dari pengguna.
 
 ### 5.3. FFmpeg / ffprobe
 
@@ -240,7 +275,9 @@ Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clip
 
 **Purpose:** Komunikasi service-to-service untuk mengirim instruksi pemrosesan dari NestJS ke Worker dan mengirim update status/progress/hasil dari Worker ke NestJS.
 
-**Integration Method:** Internal HTTP. NestJS memanggil `POST {WORKER_URL}/internal/jobs` dengan payload `{ jobId, inputType, sourcePath, sourceUrl, options }`. Worker melapor ke `POST /internal/jobs/{id}/progress`, `/clips`, `/complete`, dan `/fail`. Semua endpoint internal memerlukan header `X-Internal-Token` yang cocok dengan `INTERNAL_API_TOKEN` dan berada di luar prefix `/api`. Timeout dispatch menggunakan `WORKER_DISPATCH_TIMEOUT_MS`; batas total pemrosesan menggunakan `WORKER_JOB_TIMEOUT_MS`. Pembatalan best-effort dikirim ke `POST {WORKER_URL}/internal/jobs/{id}/cancel`.
+**Integration Method:** Internal HTTP. NestJS memanggil `POST {WORKER_URL}/internal/jobs` dengan payload `{ jobId, inputType, sourcePath, sourceUrl, options }`. Worker membalas `202 {"accepted": true}` setelah Job masuk antrean, atau `409` bila Job yang sama masih aktif. Worker melapor ke `POST /internal/jobs/{id}/progress`, `/clips`, `/complete`, dan `/fail`. Semua endpoint internal memerlukan header `X-Internal-Token` yang cocok dengan `INTERNAL_API_TOKEN` dan berada di luar prefix `/api`; bila token belum dikonfigurasi, endpoint gagal tertutup. Timeout dispatch menggunakan `WORKER_DISPATCH_TIMEOUT_MS`; batas total pemrosesan menggunakan `WORKER_JOB_TIMEOUT_MS`. Pembatalan best-effort dikirim ke `POST {WORKER_URL}/internal/jobs/{id}/cancel`.
+
+Callback dari Worker memakai timeout `CALLBACK_TIMEOUT_SECONDS`. Error jaringan dan respons 5xx diulang dengan backoff eksponensial sebanyak `CALLBACK_MAX_RETRIES` (bawaan 3 retry setelah percobaan pertama), sedangkan respons 4xx tidak diulang. `sourcePath` harus berbentuk `jobs/<job-id>/<file>` dan resolve di dalam `DATA_DIR`; path absolut atau yang mengandung `..` ditolak.
 
 ## 6. Deployment & Infrastructure
 
@@ -261,7 +298,7 @@ Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clip
 
 **Configuration:** Environment variable yang digunakan:
 - NestJS: `MAX_UPLOAD_MB`, `MAX_VIDEO_MINUTES` (bawaan 60), `DATA_DIR`, `WORKER_URL`, `INTERNAL_API_TOKEN`, `WORKER_DISPATCH_TIMEOUT_MS` (bawaan 15000), `WORKER_JOB_TIMEOUT_MS` (bawaan 3600000), `API_PREFIX`, `PORT`, `CORS_ORIGIN`.
-- Python Worker: `LLM_BACKEND`, `WHISPER_MODEL`, `WHISPER_COMPUTE`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`, serta ambang skor klip.
+- Python Worker: `WORKER_HOST` (bawaan `127.0.0.1`), `WORKER_PORT` (bawaan `8000`), `DATA_DIR` (bawaan `../data`), `NESTJS_URL` (bawaan `http://localhost:3000`), `INTERNAL_API_TOKEN`, `WHISPER_MODEL` (bawaan `small`), `WHISPER_COMPUTE` (bawaan `int8`), `WHISPER_DEVICE` (bawaan `auto`), `LLM_BACKEND` (harus `ollama`), `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS` (bawaan 300), `LLM_CHUNK_CHARS` (bawaan 6000), `LLM_NUM_CTX` (bawaan 8192), `CLIP_MIN_SCORE` (bawaan 7), `FFMPEG_PATH`, `FFPROBE_PATH`, `CALLBACK_TIMEOUT_SECONDS` (bawaan 10), `CALLBACK_MAX_RETRIES` (bawaan 3), `CALLBACK_BACKOFF_SECONDS` (bawaan 0.5), `LOG_LEVEL` (bawaan `INFO`).
 
 `JOB_TTL_HOURS` tidak lagi menjadi bagian konfigurasi MVP karena Job dan hasilnya tidak dihapus otomatis.
 
@@ -302,18 +339,20 @@ Detail implementasi pembatasan akses jaringan saat mengambil URL dan hardening p
 
 ## 8. Development & Testing Environment
 
-**Local Setup Instructions:** Ikuti README repository `clipze-be`. README perlu menjelaskan cara menjalankan PostgreSQL, NestJS, Python Worker, serta dependency lokal yang diperlukan (Whisper, Ollama beserta model, FFmpeg/ffprobe, dan yt-dlp). Perintah setup final belum dicantumkan di PRD.
+**Local Setup Instructions:** Ikuti README repository `clipze-be` serta `worker/README.md`. README menjelaskan cara menjalankan PostgreSQL, NestJS, Python Worker, serta dependency lokal yang diperlukan (Whisper, Ollama beserta model, FFmpeg/ffprobe, dan yt-dlp). Setup Worker menggunakan virtualenv Python 3.11+ dan `pip install -e ".[dev]"`.
 
 **Testing Frameworks:**
-- NestJS: konfigurasi proyek saat ini mencakup Vitest (`vitest.config.ts` dan `vitest.config.e2e.ts`).
-- Python Worker: PRD menyebut pytest untuk otomatisasi pengujian Worker/pipeline.
+- NestJS: Vitest (`vitest.config.ts` dan `vitest.config.e2e.ts`).
+- Python Worker: pytest untuk unit, kontrak, orchestration, dan integration test; test FFmpeg ditandai `integration`.
 
 **Code Quality Tools:**
 - NestJS repository saat ini memiliki konfigurasi Oxlint (`oxlint.json`) dan Prettier (`.prettierrc`).
-- Tool lint/format untuk Python Worker belum ditentukan dalam PRD.
+- Python Worker menggunakan Ruff untuk lint dan format (`ruff check`, `ruff format`).
 
 **Testing Approach:**
 - Test backend otomatis dengan Whisper dan Python Worker yang dimock bila sesuai.
+- Test kontrak Worker: validasi payload dispatch, autentikasi token, callback, retry/backoff, path safety, dan progress mapping.
+- Test pipeline Worker dengan adapter palsu untuk prepare/transcribe/analyze/render, serta test integrasi FFmpeg memakai video sintetis.
 - Test integrasi Prisma/PostgreSQL.
 - Test endpoint `GET /api/jobs` (daftar Job) dan alur retry sebagai Job baru melalui `POST /api/jobs`.
 - Gunakan video sintetis dari FFmpeg untuk test yang dapat diotomatisasi.
@@ -330,9 +369,9 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 3. **Job list API (`GET /api/jobs`, diputuskan 29 November 2026):** Respons menggunakan pagination `page`/`limit` (maksimum 100), urutan `createdAt` menurun, dan field mengikuti mapper implementasi. Filter tambahan belum disediakan.
 4. **Retry semantics:** Tetapkan data apa yang dikirim saat retry (khususnya untuk input file upload, karena `source.*` dihapus setelah render selesai), serta apakah Job baru menyimpan referensi ke Job asal.
 5. **Disk growth & manual deletion:** Job dan hasilnya tidak dihapus otomatis, sehingga penggunaan disk terus bertambah. Tentukan apakah dan bagaimana pengguna dapat menghapus Job secara manual, serta menjaga konsistensi penghapusan direktori Job dan metadata PostgreSQL bila fitur itu ditambahkan.
-6. **LLM failure handling:** Tetapkan perilaku ketika respons Ollama rusak atau seluruh item hasil analisis tidak valid. Fallback heuristik tidak termasuk scope MVP.
-7. **Aspect-ratio conversion:** Tetapkan metode penyesuaian rasio sumber ke rasio output, termasuk padding/crop otomatis, penjagaan konten penting, dan resolusi output.
-8. **Quality threshold calibration:** Ambang awal skor klip adalah 7/10 dan dapat diatur melalui environment variable. Nilai final dikalibrasi berdasarkan pengujian pada video nyata.
+6. **LLM failure handling (diputuskan 30 November 2026):** Worker melakukan chunking transkrip, meminta JSON ke Ollama, lalu memvalidasi setiap item. Bila seluruh respons tidak valid, Job gagal dengan pesan "Analisis AI gagal menghasilkan klip yang valid." Bila tidak ada klip yang mencapai ambang skor, Job gagal dengan pesan yang menyarankan video atau opsi durasi lain. Fallback heuristik tidak digunakan.
+7. **Aspect-ratio conversion (diputuskan 30 November 2026):** Frame sumber diskalakan agar muat lalu di-pad (letterbox) ke kanvas output; tidak ada crop otomatis. Resolusi: `9:16` 1080×1920 (bawaan), `16:9` 1920×1080, `1:1` 1080×1080. Output H.264/AAC, `yuv420p`, `+faststart`, loudness dinormalisasi.
+8. **Quality threshold calibration:** Ambang awal skor klip adalah 7/10 dan dapat diatur melalui `CLIP_MIN_SCORE`. Nilai final dikalibrasi berdasarkan pengujian pada video nyata.
 9. **Performance calibration:** Kalibrasi batas upload, durasi video, model Whisper, dan target waktu proses berdasarkan perangkat pengguna.
 10. **Persistent queue:** Antrean persisten seperti Redis/BullMQ tetap di luar scope MVP dan hanya perlu dipertimbangkan jika kebutuhan arsitektur berubah.
 11. **Operational observability and deployment:** Strategi logging, monitoring, process supervision, containerization, dan CI/CD belum ditentukan.
@@ -348,7 +387,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 
 **Primary Contact/Team:** Tidak tercantum dalam PRD.
 
-**Date of Last Update:** 2026-11-29
+**Date of Last Update:** 2026-11-30
 
 ## 11. Glossary / Acronyms
 
