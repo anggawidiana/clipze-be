@@ -153,5 +153,8 @@ Integration tests marked `integration` need `ffmpeg`/`ffprobe`; run them with:
   `WHISPER_COMPUTE=float16` on a supported GPU.
 - **`ffmpeg` not found**: install FFmpeg and/or set `FFMPEG_PATH` and
   `FFPROBE_PATH`.
+- **`open() got an unexpected keyword argument 'metadata_errors'`**: PyAV 19
+  is incompatible with faster-whisper 1.2.x. Re-run
+  `pip install -e ".[dev]"` so the pinned `av<19` constraint is applied.
 - **`DATA_DIR` mismatch**: NestJS and the Worker must point at the same
   directory. The Worker receives paths relative to `DATA_DIR`.
