@@ -26,7 +26,7 @@ NestJS. A second dispatch for an active Job is rejected with `409`.
 - Python 3.11+ (3.12 recommended)
 - `ffmpeg` and `ffprobe` on `PATH`
 - Local [Ollama](https://ollama.com/) with a chat model installed, for example
-  `ollama pull llama3.1:8b`
+  `ollama pull qwen2.5:3b`
 - NestJS running with `WORKER_URL` and `INTERNAL_API_TOKEN` configured
 - The Worker and NestJS must resolve `DATA_DIR` to the same directory
 
