@@ -113,7 +113,11 @@ Optional processing options:
 Retry is a new `POST /api/jobs` request. The failed Job is left unchanged.
 
 Uploads are written to `DATA_DIR/tmp` first and moved to
-`DATA_DIR/jobs/<job-id>/source.<ext>` after validation.
+`DATA_DIR/jobs/<job-id>/source.<ext>` after validation. Unsupported file types
+return HTTP 415; files above `MAX_UPLOAD_MB` return HTTP 413.
+
+Clip downloads use the stored file name (`clip-NN.mp4`). The ZIP endpoint
+returns 404 until the Job has at least one rendered clip.
 
 ### Job lifecycle
 
@@ -125,6 +129,13 @@ Job to `running` and calls the Python Worker. Without `WORKER_URL`, Jobs stay
 The queue waits for the Worker's terminal callback before starting the next
 Job, so a Worker that never reports back is failed by
 `WORKER_JOB_TIMEOUT_MS`.
+
+### Retention
+
+There is no TTL and no automatic deletion. Jobs and rendered files stay in
+PostgreSQL and `DATA_DIR/jobs/<job-id>` until removed manually (not implemented
+yet). After a successful render the Worker deletes `source.*`; a failed Job
+keeps its source file. `transcript.json`, clips, and `thumbnail.jpg` are kept.
 
 ### Internal Worker API
 
@@ -202,7 +213,7 @@ $ curl http://localhost:8000/health
 ```
 
 `GET /health` is public; every other Worker endpoint requires
-`X-Internal-Token`.
+`X-Internal-Token`. NestJS does not expose a public system-status endpoint.
 
 ## Compile and run the project
 

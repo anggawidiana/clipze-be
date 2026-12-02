@@ -114,14 +114,20 @@ data/jobs/<job-id>/
 `audio.wav` and FFmpeg progress files are temporary and removed automatically.
 On a failed Job the source file is kept for debugging.
 
+There is no TTL or automatic cleanup of Job directories. Rendered clips,
+`transcript.json`, and `thumbnail.jpg` stay on disk until removed manually.
+
 ## Clip rules
 
 - Duration preset: `15` -> 15-30 s, `30` -> 30-60 s, `60` -> 60-90 s,
   unset -> 30-60 s.
 - Accepted duration tolerance: `0.7 x min` to `1.3 x max`.
-- Clips start and end on Whisper word timestamps.
+- Clips start and end on Whisper segment boundaries, snapped to the nearest
+  word timestamp within 0.75 s.
 - Overlapping clips are removed, keeping the highest score.
 - Clips below `CLIP_MIN_SCORE` are discarded.
+- At most 100 clips are kept per Job as a technical safety cap; this is not a
+  user-facing clip-count setting.
 - If no clip passes the threshold, the Job fails with a suggestion to try
   another video or duration.
 - Aspect ratio: `9:16` (default, 1080x1920), `16:9` (1920x1080), or `1:1`

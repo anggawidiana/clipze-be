@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Pembaruan 2 Desember 2026 menyelaraskan dokumentasi dengan implementasi aktual: endpoint klip berbasis `clipId`, ZIP di `/api/jobs/{id}/download`, tanpa `/api/status` publik, tanpa TTL, dan nama unduhan `clip-NN.mp4`. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
 
 Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
 
@@ -89,10 +89,17 @@ NestJS menjadi satu-satunya backend yang berkomunikasi dengan frontend. Python W
 
 | Endpoint | Fungsi |
 | --- | --- |
-| `POST /api/jobs` | Membuat Job baru dari file video (`multipart/form-data`) atau URL video beserta opsi. Juga digunakan untuk retry (lihat Alur retry). |
+| `POST /api/jobs` | Membuat Job baru dari file video (`multipart/form-data`) atau URL video (`sourceUrl`) beserta opsi `durationSeconds`, `language`, dan `aspectRatio`. Juga digunakan untuk retry (lihat Alur retry). |
 | `GET /api/jobs` | Mengambil daftar seluruh Job untuk halaman My Projects. |
 | `GET /api/jobs/{id}` | Mengambil status, progress, dan hasil satu Job. Digunakan frontend untuk polling. |
-| Stream, unduhan satu klip, dan unduhan ZIP | Akses file hasil render yang disediakan NestJS. Path dan bentuk endpoint final mengikuti implementasi. |
+| `GET /api/jobs/{id}/clips` | Mengambil daftar klip milik satu Job. |
+| `GET /api/jobs/{id}/clips/{clipId}` | Mengambil detail satu klip beserta `streamUrl` dan `downloadUrl`. |
+| `GET /api/jobs/{id}/clips/{clipId}/stream` | Memutar klip; mendukung header `Range` (206 Partial Content). |
+| `GET /api/jobs/{id}/clips/{clipId}/download` | Mengunduh satu klip dengan nama file `clip-NN.mp4`. |
+| `GET /api/jobs/{id}/download` | Mengunduh semua klip sebagai ZIP; 404 bila Job belum memiliki klip. |
+| `GET /api/jobs/{id}/thumbnail` | Mengambil thumbnail Job. |
+
+Tidak ada endpoint status sistem publik seperti `/api/status`. Diagnostik dilakukan lewat log dan `GET /health` milik Python Worker.
 
 Detail `GET /api/jobs`: implementasi saat ini mendukung pagination `page`/`limit` (bawaan 1/20, maksimum 100) dan mengurutkan Job terbaru lebih dulu. Field respons mengikuti mapper pada implementasi.
 
@@ -202,7 +209,7 @@ Relasi utama: satu Job memiliki nol atau lebih Clip. Setiap Clip terhubung ke te
 
 Catatan:
 - Nama tabel dan tipe kolom final mengikuti Prisma schema saat implementasi.
-- `stream_url` dan `download_url` dibentuk oleh API; keduanya bukan path file yang harus disimpan sebagai metadata.
+- `streamUrl` dan `downloadUrl` dibentuk oleh API; keduanya bukan path file yang harus disimpan sebagai metadata.
 - `Job.durationSeconds` menyimpan opsi durasi klip dari pengguna. Durasi video sumber hanya dilaporkan Worker melalui `sourceDurationSeconds` untuk validasi `MAX_VIDEO_MINUTES` dan tidak disimpan.
 - Metadata Job dan Clip tidak dihapus otomatis dan tetap tersimpan meskipun antrean in-memory hilang saat restart.
 - Retry menghasilkan baris Job baru. Apakah Job baru menyimpan referensi ke Job asal belum ditentukan.
@@ -257,7 +264,7 @@ Aturan pemilihan klip yang diterapkan Worker:
 - Klip yang tumpang tindih dibuang dengan mempertahankan skor tertinggi.
 - Klip dengan skor di bawah `CLIP_MIN_SCORE` (bawaan 7) dibuang.
 - Urutan klip mengikuti skor menurun; judul Job diambil dari klip berskor tertinggi.
-- Jumlah klip mengikuti isi video dan ambang skor, bukan input jumlah klip dari pengguna.
+- Jumlah klip mengikuti isi video dan ambang skor, bukan input jumlah klip dari pengguna. Worker menerapkan batas pengaman teknis maksimum 100 klip per Job.
 
 ### 5.3. FFmpeg / ffprobe
 
@@ -387,7 +394,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 
 **Primary Contact/Team:** Tidak tercantum dalam PRD.
 
-**Date of Last Update:** 2026-11-30
+**Date of Last Update:** 2026-12-02
 
 ## 11. Glossary / Acronyms
 
