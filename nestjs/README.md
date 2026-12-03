@@ -171,7 +171,7 @@ stops a Job (for example a video longer than `MAX_VIDEO_MINUTES`).
 | `WORKER_URL` | - | Internal Python Worker base URL |
 | `INTERNAL_API_TOKEN` | - | Shared token for the internal Worker endpoints |
 | `WORKER_DISPATCH_TIMEOUT_MS` | `15000` | Timeout for the dispatch request |
-| `WORKER_JOB_TIMEOUT_MS` | `3600000` | Maximum time to wait for a Job to finish |
+| `WORKER_JOB_TIMEOUT_MS` | `7200000` | Maximum time to wait for a Job to finish |
 
 The Python Worker reads its own variables (`WHISPER_MODEL`, `WHISPER_COMPUTE`,
 `LLM_BACKEND`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`, `OLLAMA_MODEL`,

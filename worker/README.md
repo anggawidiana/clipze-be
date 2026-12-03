@@ -89,7 +89,7 @@ INTERNAL_API_TOKEN=change-me
 | `LLM_BACKEND` | `ollama` | Only `ollama` is supported |
 | `OLLAMA_URL` | `http://localhost:11434` | Ollama server |
 | `OLLAMA_MODEL` | required | Ollama chat model |
-| `OLLAMA_TIMEOUT_SECONDS` | `300` | Read timeout for one analysis call |
+| `OLLAMA_TIMEOUT_SECONDS` | `900` | Read timeout for one analysis call |
 | `LLM_CHUNK_CHARS` | `6000` | Transcript characters per LLM call |
 | `LLM_NUM_CTX` | `8192` | Ollama context size |
 | `CLIP_MIN_SCORE` | `7` | Minimum clip score (1-10) |

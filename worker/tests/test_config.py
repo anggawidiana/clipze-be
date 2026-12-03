@@ -32,7 +32,7 @@ def test_defaults_match_the_documented_contract() -> None:
     assert settings.ollama_url == "http://localhost:11434"
     assert settings.llm_chunk_chars == 6000
     assert settings.llm_num_ctx == 8192
-    assert settings.ollama_timeout_seconds == 300
+    assert settings.ollama_timeout_seconds == 900
     assert settings.clip_min_score == 7
     assert settings.callback_max_retries == 3
 

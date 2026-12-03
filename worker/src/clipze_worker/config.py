@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     ollama_model: str = Field(min_length=1)
     llm_chunk_chars: int = Field(default=6000, ge=500)
     llm_num_ctx: int = Field(default=8192, ge=512)
-    ollama_timeout_seconds: float = Field(default=300.0, gt=0)
+    ollama_timeout_seconds: float = Field(default=900.0, gt=0)
     clip_min_score: int = Field(default=7, ge=1, le=10)
 
     ffmpeg_path: str = "ffmpeg"
