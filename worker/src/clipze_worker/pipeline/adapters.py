@@ -49,6 +49,7 @@ class LlmClient(Protocol):
         system_prompt: str,
         user_prompt: str,
         cancel: threading.Event,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -218,6 +219,11 @@ class WhisperTranscriber:
 class OllamaClient:
     """Calls a local Ollama model and returns a JSON object."""
 
+    # Hard ceiling for one chunk response. At the measured CPU throughput
+    # (~6 tokens/second) this keeps a single request well under the Ollama
+    # timeout instead of letting the model generate until it is cut off.
+    MAX_RESPONSE_TOKENS = 768
+
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._client = httpx.Client(
@@ -233,6 +239,7 @@ class OllamaClient:
         system_prompt: str,
         user_prompt: str,
         cancel: threading.Event,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if cancel.is_set():
             raise Cancelled()
@@ -244,10 +251,11 @@ class OllamaClient:
                 {"role": "user", "content": user_prompt},
             ],
             "stream": False,
-            "format": "json",
+            "format": response_schema if response_schema is not None else "json",
             "options": {
                 "temperature": 0.2,
                 "num_ctx": self._settings.llm_num_ctx,
+                "num_predict": self.MAX_RESPONSE_TOKENS,
             },
         }
 

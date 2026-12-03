@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 import pytest
 
@@ -10,7 +11,11 @@ from clipze_worker.errors import (
     NoClipAboveThresholdError,
 )
 from clipze_worker.pipeline.analyze import (
+    MAX_CLIPS_PER_CHUNK,
+    MAX_REASON_CHARS,
+    MAX_TITLE_CHARS,
     analyze_transcript,
+    build_clip_response_schema,
     build_transcript_chunks,
     duration_range,
 )
@@ -28,14 +33,17 @@ class FakeLlm:
     def __init__(self, responses: list[object]) -> None:
         self.responses = list(responses)
         self.calls: list[tuple[str, str]] = []
+        self.schemas: list[dict[str, Any] | None] = []
 
     def complete_json(
         self,
         system_prompt: str,
         user_prompt: str,
         cancel: threading.Event,
+        response_schema: dict[str, Any] | None = None,
     ) -> dict[str, object]:
         self.calls.append((system_prompt, user_prompt))
+        self.schemas.append(response_schema)
 
         if not self.responses:
             raise AssertionError("FakeLlm tidak memiliki respons tersisa.")
@@ -474,3 +482,75 @@ def test_cancelled_analysis_stops(settings, fake_callbacks, cancel_event) -> Non
             cancel_event,
             progress_for(fake_callbacks, cancel_event),
         )
+
+
+def test_clip_response_schema_caps_items_and_text() -> None:
+    schema = build_clip_response_schema()
+    clips = schema["properties"]["clips"]
+    item = clips["items"]
+
+    assert clips["maxItems"] == MAX_CLIPS_PER_CHUNK
+    assert item["properties"]["title"]["maxLength"] == MAX_TITLE_CHARS
+    assert item["properties"]["reason"]["maxLength"] == MAX_REASON_CHARS
+    assert item["properties"]["score"]["minimum"] == 1
+    assert item["properties"]["score"]["maximum"] == 10
+
+
+def test_extra_clips_beyond_the_chunk_limit_are_ignored(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=25, segment_duration=10.0)
+    clips = [
+        {
+            "start_id": index * 4,
+            "end_id": index * 4 + 3,
+            "title": f"Momen {index}",
+            "reason": "Alasan",
+            "score": 9,
+        }
+        for index in range(5)
+    ]
+    llm = FakeLlm([{"clips": clips}])
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert len(result) == MAX_CLIPS_PER_CHUNK
+    assert llm.schemas[0] is not None
+
+
+def test_long_reason_is_truncated(settings, fake_callbacks, cancel_event) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    {
+                        "start_id": 0,
+                        "end_id": 3,
+                        "title": "Momen",
+                        "reason": "x" * 500,
+                        "score": 9,
+                    }
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert len(result[0].reason) == MAX_REASON_CHARS
+

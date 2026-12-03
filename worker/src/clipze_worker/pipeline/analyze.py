@@ -4,6 +4,7 @@ import logging
 import threading
 from bisect import bisect_left
 from dataclasses import dataclass
+from typing import Any
 
 from ..config import Settings
 from ..errors import (
@@ -31,6 +32,13 @@ MAX_EXTENSION_SEGMENTS = 8
 MAX_CLIPS = 100
 SNAP_TOLERANCE_SECONDS = 0.75
 
+# Long podcasts produce many transcript chunks. Every chunk is one LLM request,
+# so the generated JSON must stay small; otherwise a single slow request can
+# exceed OLLAMA_TIMEOUT_SECONDS and fail the whole Job.
+MAX_CLIPS_PER_CHUNK = 2
+MAX_TITLE_CHARS = 80
+MAX_REASON_CHARS = 200
+
 
 @dataclass
 class AnalysisStats:
@@ -53,20 +61,70 @@ def build_system_prompt(min_duration: float, max_duration: float) -> str:
         'Format: {"clips":[{"start_id":<int>,"end_id":<int>,'
         '"title":"...","reason":"...","score":<1-10>}]}\n'
         "Aturan:\n"
+        f"- Pilih paling banyak {MAX_CLIPS_PER_CHUNK} klip terbaik dari "
+        "potongan transkrip ini.\n"
+        "- Hanya pilih momen yang layak diposting; lebih baik satu klip kuat "
+        "daripada beberapa klip lemah.\n"
+        "- Jangan memilih dua klip yang berdekatan atau membahas hal yang "
+        "sama; pilih momen yang benar-benar berbeda.\n"
         "- start_id dan end_id harus id segmen yang ada pada transkrip.\n"
         "- start_id harus kurang dari atau sama dengan end_id.\n"
         f"- Durasi klip harus sekitar {min_duration:.0f}-"
         f"{max_duration:.0f} detik.\n"
         "- Pilih momen yang utuh secara makna, punya pembuka dan penutup "
         "yang jelas, dan menarik untuk penonton baru.\n"
-        "- title dalam Bahasa Indonesia, maksimal 80 karakter.\n"
-        "- reason dalam Bahasa Indonesia, maksimal 300 karakter, jelaskan "
-        "kenapa momen ini menarik.\n"
+        f"- title dalam Bahasa Indonesia, maksimal {MAX_TITLE_CHARS} karakter.\n"
+        f"- reason dalam Bahasa Indonesia, maksimal {MAX_REASON_CHARS} "
+        "karakter, jelaskan kenapa momen ini menarik.\n"
         "- score berupa bilangan bulat 1-10. Nilai apa adanya, jangan "
         "meninggikan skor.\n"
         "- Jangan mengembalikan klip yang saling tumpang tindih.\n"
         '- Jika tidak ada momen yang layak, kembalikan {"clips":[]}.'
     )
+
+
+def build_clip_response_schema() -> dict[str, Any]:
+    """JSON schema for Ollama structured output.
+
+    Constraining the schema keeps the generated JSON small and valid, which
+    matters because a single chunk request must finish within the configured
+    Ollama timeout.
+    """
+
+    return {
+        "type": "object",
+        "properties": {
+            "clips": {
+                "type": "array",
+                "maxItems": MAX_CLIPS_PER_CHUNK,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "start_id": {"type": "integer"},
+                        "end_id": {"type": "integer"},
+                        "title": {"type": "string", "maxLength": MAX_TITLE_CHARS},
+                        "reason": {
+                            "type": "string",
+                            "maxLength": MAX_REASON_CHARS,
+                        },
+                        "score": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 10,
+                        },
+                    },
+                    "required": [
+                        "start_id",
+                        "end_id",
+                        "title",
+                        "reason",
+                        "score",
+                    ],
+                },
+            }
+        },
+        "required": ["clips"],
+    }
 
 
 def build_user_prompt(
@@ -126,6 +184,7 @@ def analyze_transcript(
     min_duration, max_duration = duration_range(duration_option)
     chunks = build_transcript_chunks(transcript.segments, settings.llm_chunk_chars)
     system_prompt = build_system_prompt(min_duration, max_duration)
+    response_schema = build_clip_response_schema()
     word_starts = tuple(word.start for word in transcript.words)
     word_ends = tuple(word.end for word in transcript.words)
 
@@ -141,7 +200,12 @@ def analyze_transcript(
         )
 
         try:
-            data = llm.complete_json(system_prompt, user_prompt, cancel)
+            data = llm.complete_json(
+                system_prompt,
+                user_prompt,
+                cancel,
+                response_schema=response_schema,
+            )
         except LlmInvalidResponseError:
             stats.invalid_responses += 1
             logger.warning(
@@ -164,7 +228,7 @@ def analyze_transcript(
 
         stats.valid_responses += 1
 
-        for item in items:
+        for item in items[:MAX_CLIPS_PER_CHUNK]:
             stats.clip_items += 1
             candidate = _candidate_from_item(
                 item,
@@ -248,8 +312,8 @@ def _candidate_from_item(
         return None
 
     start, end = fitted
-    title = _coerce_text(item.get("title"), 200) or ""
-    reason = _coerce_text(item.get("reason"), 1000)
+    title = _coerce_text(item.get("title"), MAX_TITLE_CHARS) or ""
+    reason = _coerce_text(item.get("reason"), MAX_REASON_CHARS)
 
     return ClipCandidate(
         start=start,
