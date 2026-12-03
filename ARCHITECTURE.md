@@ -384,6 +384,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 11. **Operational observability and deployment:** Strategi logging, monitoring, process supervision, containerization, dan CI/CD belum ditentukan.
 12. **Authentication & per-user separation (di luar scope MVP):** Login/register dan pemisahan Job berdasarkan user tidak dikerjakan di MVP. Bila kelak dibutuhkan, Job perlu relasi ke user dan `GET /api/jobs` perlu disaring berdasarkan user.
 13. **Bounded LLM analysis (diputuskan 3 Desember 2026):** Setiap panggilan analisis memakai JSON schema terstruktur, maksimum 2 klip per chunk, judul maksimum 80 karakter, alasan maksimum 200 karakter, dan `num_predict` 768 token. Tujuannya mencegah generasi panjang yang melewati timeout. `OLLAMA_TIMEOUT_SECONDS` menjadi 900 detik dan `WORKER_JOB_TIMEOUT_MS` menjadi 7200000 agar video 60 menit dapat selesai pada CPU tanpa GPU.
+14. **Transkripsi tetap sequential (diputuskan 3 Desember 2026):** `BatchedInferencePipeline` faster-whisper diuji pada mesin CPU target dan hanya memberi percepatan 1,2–1,4× dengan `beam_size=5`, sambil menggabungkan 102 segmen menjadi 14 segmen kasar yang mempersulit pemetaan `start_id`/`end_id` per chunk. `beam_size=1` lebih cepat (1,7×) tetapi menurunkan akurasi kata, dan `cpu_threads=8` justru lebih lambat daripada nilai bawaan. Karena itu pipeline tetap memakai transkripsi sequential dengan `beam_size=5`; waktu Job dipenuhi melalui timeout yang lebih longgar, bukan melalui penurunan kualitas transkrip.
 
 ## 10. Project Identification
 
