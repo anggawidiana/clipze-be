@@ -174,9 +174,10 @@ stops a Job (for example a video longer than `MAX_VIDEO_MINUTES`).
 | `WORKER_JOB_TIMEOUT_MS` | `7200000` | Maximum time to wait for a Job to finish |
 
 The Python Worker reads its own variables (`WHISPER_MODEL`, `WHISPER_COMPUTE`,
-`LLM_BACKEND`, `LLM_CHUNK_CHARS`, `LLM_NUM_CTX`, `OLLAMA_MODEL`,
-`OLLAMA_URL`, `CLIP_MIN_SCORE`, and others) and must use Ollama for the MVP
-analysis. See `worker/README.md` for the complete list.
+`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL`,
+`LLM_CHUNK_CHARS`, `LLM_TIMEOUT_SECONDS`, `CLIP_MIN_SCORE`, and others) and
+uses Cloudflare Workers AI for transcript analysis. See `worker/README.md` for
+the complete list.
 
 ## Run the Python Worker
 
@@ -189,7 +190,7 @@ cd ..\worker
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 Copy-Item .env.example .env
-# edit .env: set INTERNAL_API_TOKEN and OLLAMA_MODEL
+# edit .env: set INTERNAL_API_TOKEN and the CLOUDFLARE_* values
 .\.venv\Scripts\python.exe -m clipze_worker
 ```
 
@@ -200,10 +201,11 @@ WORKER_URL=http://localhost:8000
 INTERNAL_API_TOKEN=change-me
 ```
 
-Requirements on the Worker host: `ffmpeg`/`ffprobe` on `PATH`, a local Ollama
-server with the configured model pulled, and internet access for `yt-dlp` when
-URL input is used. Whisper models are downloaded by `faster-whisper` on first
-use.
+Requirements on the Worker host: `ffmpeg`/`ffprobe` on `PATH`, Cloudflare
+Workers AI credentials (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+`CLOUDFLARE_MODEL`), and internet access for transcript analysis and for
+`yt-dlp` when URL input is used. Whisper models are downloaded by
+`faster-whisper` on first use.
 
 Check that the Worker is reachable:
 

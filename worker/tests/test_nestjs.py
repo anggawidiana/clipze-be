@@ -21,7 +21,9 @@ JOB_ID = "abcdef123456"
 def build_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "internal_api_token": "test-token",
-        "ollama_model": "test-model",
+        "cloudflare_account_id": "test-account",
+        "cloudflare_api_token": "test-cloudflare-token",
+        "cloudflare_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "callback_max_retries": 0,
         "callback_backoff_seconds": 0.0,
         "_env_file": None,
@@ -104,7 +106,7 @@ def test_rejected_complete_is_only_logged(settings) -> None:
         CompleteCallback(
             title="Judul",
             thumbnailPath="thumbnail.jpg",
-            engine="Ollama test-model",
+            engine="Cloudflare test-model",
         ),
     )
 

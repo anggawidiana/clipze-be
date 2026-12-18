@@ -77,7 +77,7 @@ NestJS menjadi satu-satunya backend yang berkomunikasi dengan frontend. Python W
                                          |    |    |    +--> [yt-dlp]
                                          |    |    +-------> [FFmpeg / ffprobe]
                                          |    +------------> [Whisper]
-                                         +-----------------> [Ollama]
+                                         +-----------------> [Cloudflare Workers AI]
                                                  |
                                                  | Read/write files
                                                  v
@@ -124,7 +124,7 @@ Payload dispatch: `{ jobId, inputType, sourcePath, sourceUrl, options: { duratio
 2. NestJS memvalidasi input, membuat Job ID 12 karakter heksadesimal, menyimpan metadata Job di PostgreSQL, dan menyimpan file upload ke direktori Job bila input berupa file.
 3. NestJS memasukkan Job ke antrean in-memory. Antrean memproses satu Job pada satu waktu.
 4. NestJS memberikan instruksi pemrosesan kepada Python Worker melalui komunikasi internal HTTP sesuai kontrak pada bagian ini (endpoint internal dan autentikasi token).
-5. Python Worker menjalankan pipeline: mengunduh sumber dengan yt-dlp bila input berupa URL, mentranskripsi dengan Whisper, memilih momen menggunakan Ollama, lalu merender klip dengan FFmpeg.
+5. Python Worker menjalankan pipeline: mengunduh sumber dengan yt-dlp bila input berupa URL, mentranskripsi dengan Whisper, memilih momen menggunakan Cloudflare Workers AI, lalu merender klip dengan FFmpeg.
 6. Worker membaca dan menulis file melalui local filesystem bersama pada `data/jobs/<job-id>`. Video tidak perlu dikirim sebagai payload HTTP antarlayanan.
 7. Worker mengirim pembaruan status, progress, dan hasil kepada NestJS melalui endpoint internal. NestJS memperbarui metadata Job dan Clip di PostgreSQL dan menandai Job `done` atau `error`.
 8. React melakukan polling `GET /api/jobs/{id}` untuk mengambil status dan hasil. NestJS menyediakan stream, unduhan satu klip, dan unduhan ZIP.
@@ -171,13 +171,13 @@ Perilaku implementasi saat ini:
 
 - `POST /internal/jobs` memvalidasi payload dengan Pydantic, memasukkannya ke antrean, dan langsung membalas `202 {"accepted": true}`. Job diproses pada background thread satu per satu. Dispatch duplikat untuk Job yang masih aktif ditolak dengan `409`.
 - `POST /internal/jobs/{id}/cancel` menandai Job agar berhenti secara best-effort. Proses FFmpeg/yt-dlp yang sedang berjalan dihentikan dan file sementara dibersihkan.
-- Pipeline berjalan berurutan: `prepare` (resolve/unduh sumber, ffprobe), `transcribe` (ekstraksi audio, Whisper dengan word timestamp, tulis `transcript.json`), `analyze` (chunking transkrip, Ollama, validasi, scoring), lalu `render` (FFmpeg per klip, verifikasi ffprobe, thumbnail).
+- Pipeline berjalan berurutan: `prepare` (resolve/unduh sumber, ffprobe), `transcribe` (ekstraksi audio, Whisper dengan word timestamp, tulis `transcript.json`), `analyze` (chunking transkrip, Cloudflare Workers AI, validasi, scoring), lalu `render` (FFmpeg per klip, verifikasi ffprobe, thumbnail).
 - Progress dipetakan ke skala 0–100: `prepare` 0–10, `transcribe` 10–45, `analyze` 45–65, `render` 65–98; callback `complete` menetapkan 100. Update bersifat monoton dan hanya dikirim saat nilai integer berubah.
 - `sourceDurationSeconds` dikirim saat `prepare` selesai dan hanya dipakai NestJS untuk validasi `MAX_VIDEO_MINUTES`.
 - Callback ke NestJS memakai retry eksponensial untuk error jaringan/5xx (bawaan 3 retry setelah percobaan pertama) dan tidak mengulang pada 4xx. Bila NestJS menolak progress/clips, Worker berhenti memproses Job tersebut.
 - Kegagalan yang diharapkan menghasilkan pesan aman berbahasa Indonesia melalui `/fail`; detail internal hanya masuk log.
 
-**Technologies:** Python 3.11+, FastAPI, uvicorn, httpx, pydantic-settings, faster-whisper, Ollama (via HTTP), FFmpeg/ffprobe, yt-dlp.
+**Technologies:** Python 3.11+, FastAPI, uvicorn, httpx, pydantic-settings, faster-whisper, Cloudflare Workers AI (via HTTPS API), FFmpeg/ffprobe, yt-dlp.
 
 **Deployment:** Berjalan sebagai proses/service terpisah dari NestJS. Detail process manager, container, dan target host belum ditentukan dalam PRD.
 
@@ -251,11 +251,11 @@ Integrasi berikut berjalan secara lokal pada komputer/host yang menjalankan Clip
 
 **Integration Method:** Dipanggil oleh Python Worker. Model dikonfigurasi melalui `WHISPER_MODEL`; `small` menjadi acuan target kecepatan, sedangkan `medium` atau `large-v3` merupakan opsi bila diperlukan. `WHISPER_COMPUTE` juga tercantum sebagai environment variable.
 
-### 5.2. Ollama
+### 5.2. Cloudflare Workers AI
 
-**Purpose:** Menjalankan LLM lokal untuk menganalisis transkrip dan memilih momen berpotensi viral. Ollama merupakan satu-satunya mesin analisis AI pada scope MVP; fallback heuristik dan LLM non-lokal berada di luar scope.
+**Purpose:** Menjalankan LLM untuk menganalisis transkrip dan memilih momen berpotensi viral. Cloudflare Workers AI merupakan satu-satunya mesin analisis AI pada scope MVP; fallback heuristik dan penyedia AI lain berada di luar scope.
 
-**Integration Method:** Python Worker berkomunikasi dengan server Ollama lokal melalui HTTP (`/api/chat`) dan meminta output JSON. Server harus berjalan dan model yang dibutuhkan harus tersedia; `OLLAMA_MODEL` wajib diisi.
+**Integration Method:** Python Worker memanggil API Workers AI yang kompatibel dengan OpenAI (`POST https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions`) melalui HTTPS dengan header `Authorization: Bearer <CLOUDFLARE_API_TOKEN>`, meminta output JSON terstruktur melalui `response_format` (`json_schema`), dan membaca `choices[0].message.content`. `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, dan `CLOUDFLARE_MODEL` wajib diisi. Model harus mendukung JSON mode dan context window yang cukup untuk satu chunk transkrip.
 
 Aturan pemilihan klip yang diterapkan Worker:
 
@@ -295,7 +295,7 @@ Callback dari Worker memakai timeout `CALLBACK_TIMEOUT_SECONDS`. Error jaringan 
 - Python Worker sebagai proses/service terpisah.
 - PostgreSQL untuk metadata Job dan Clip.
 - Local filesystem untuk file Job.
-- Ollama lokal serta tool lokal Whisper, FFmpeg/ffprobe, dan yt-dlp.
+- Cloudflare Workers AI untuk analisis LLM, serta tool lokal Whisper, FFmpeg/ffprobe, dan yt-dlp.
 
 **Runtime Topology:** NestJS dan Python Worker berjalan sebagai proses/service terpisah dan perlu dapat mengakses direktori file Job yang sama. Detail apakah keduanya dijalankan langsung di host atau menggunakan container belum ditentukan dalam PRD.
 
@@ -305,11 +305,11 @@ Callback dari Worker memakai timeout `CALLBACK_TIMEOUT_SECONDS`. Error jaringan 
 
 **Configuration:** Environment variable yang digunakan:
 - NestJS: `MAX_UPLOAD_MB`, `MAX_VIDEO_MINUTES` (bawaan 60), `DATA_DIR`, `WORKER_URL`, `INTERNAL_API_TOKEN`, `WORKER_DISPATCH_TIMEOUT_MS` (bawaan 15000), `WORKER_JOB_TIMEOUT_MS` (bawaan 7200000), `API_PREFIX`, `PORT`, `CORS_ORIGIN`.
-- Python Worker: `WORKER_HOST` (bawaan `127.0.0.1`), `WORKER_PORT` (bawaan `8000`), `DATA_DIR` (bawaan `../data`), `NESTJS_URL` (bawaan `http://localhost:3000`), `INTERNAL_API_TOKEN`, `WHISPER_MODEL` (bawaan `small`), `WHISPER_COMPUTE` (bawaan `int8`), `WHISPER_DEVICE` (bawaan `auto`), `LLM_BACKEND` (harus `ollama`), `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS` (bawaan 900), `LLM_CHUNK_CHARS` (bawaan 6000), `LLM_NUM_CTX` (bawaan 8192), `CLIP_MIN_SCORE` (bawaan 7), `FFMPEG_PATH`, `FFPROBE_PATH`, `CALLBACK_TIMEOUT_SECONDS` (bawaan 10), `CALLBACK_MAX_RETRIES` (bawaan 3), `CALLBACK_BACKOFF_SECONDS` (bawaan 0.5), `LOG_LEVEL` (bawaan `INFO`).
+- Python Worker: `WORKER_HOST` (bawaan `127.0.0.1`), `WORKER_PORT` (bawaan `8000`), `DATA_DIR` (bawaan `../data`), `NESTJS_URL` (bawaan `http://localhost:3000`), `INTERNAL_API_TOKEN`, `WHISPER_MODEL` (bawaan `small`), `WHISPER_COMPUTE` (bawaan `int8`), `WHISPER_DEVICE` (bawaan `auto`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL`, `LLM_TIMEOUT_SECONDS` (bawaan 120), `LLM_CHUNK_CHARS` (bawaan 6000), `CLIP_MIN_SCORE` (bawaan 7), `FFMPEG_PATH`, `FFPROBE_PATH`, `CALLBACK_TIMEOUT_SECONDS` (bawaan 10), `CALLBACK_MAX_RETRIES` (bawaan 3), `CALLBACK_BACKOFF_SECONDS` (bawaan 0.5), `LOG_LEVEL` (bawaan `INFO`).
 
 `JOB_TTL_HOURS` tidak lagi menjadi bagian konfigurasi MVP karena Job dan hasilnya tidak dihapus otomatis.
 
-Nilai bawaan dan pembagian variabel yang dibaca oleh NestJS atau Python Worker harus mengikuti konfigurasi aktual dan didokumentasikan di README. Untuk MVP, analisis harus menggunakan Ollama; mode `auto` yang dapat mengaktifkan fallback heuristik tidak digunakan.
+Nilai bawaan dan pembagian variabel yang dibaca oleh NestJS atau Python Worker harus mengikuti konfigurasi aktual dan didokumentasikan di README. Untuk MVP, analisis harus menggunakan Cloudflare Workers AI; mode `auto` yang dapat mengaktifkan fallback heuristik tidak digunakan.
 
 **Cleanup & Retention:**
 - Job (metadata di PostgreSQL) beserta file hasilnya di `data/jobs/<job-id>` tidak dihapus otomatis. Tidak ada pembersihan berdasarkan TTL dan tidak ada pembersihan saat server dinyalakan.
@@ -346,7 +346,7 @@ Detail implementasi pembatasan akses jaringan saat mengambil URL dan hardening p
 
 ## 8. Development & Testing Environment
 
-**Local Setup Instructions:** Ikuti README repository `clipze-be` serta `worker/README.md`. README menjelaskan cara menjalankan PostgreSQL, NestJS, Python Worker, serta dependency lokal yang diperlukan (Whisper, Ollama beserta model, FFmpeg/ffprobe, dan yt-dlp). Setup Worker menggunakan virtualenv Python 3.11+ dan `pip install -e ".[dev]"`.
+**Local Setup Instructions:** Ikuti README repository `clipze-be` serta `worker/README.md`. README menjelaskan cara menjalankan PostgreSQL, NestJS, Python Worker, serta dependency lokal yang diperlukan (Whisper, FFmpeg/ffprobe, dan yt-dlp) dan kredensial Cloudflare Workers AI (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL`). Setup Worker menggunakan virtualenv Python 3.11+ dan `pip install -e ".[dev]"`.
 
 **Testing Frameworks:**
 - NestJS: Vitest (`vitest.config.ts` dan `vitest.config.e2e.ts`).
@@ -365,7 +365,7 @@ Detail implementasi pembatasan akses jaringan saat mengambil URL dan hardening p
 - Gunakan video sintetis dari FFmpeg untuk test yang dapat diotomatisasi.
 - Gunakan ffprobe/FFmpeg untuk pemeriksaan semi-otomatis file hasil render.
 - Uji manual dengan set minimal 10 video nyata, termasuk variasi podcast, wawancara, tutorial, bahasa Indonesia/Inggris, dan durasi 5–60 menit.
-- Uji integrasi mencakup upload, URL/yt-dlp, transkripsi Whisper, analisis Ollama sungguhan, rendering, preview, download satuan, download ZIP, My Projects, dan retry.
+- Uji integrasi mencakup upload, URL/yt-dlp, transkripsi Whisper, analisis Cloudflare Workers AI sungguhan, rendering, preview, download satuan, download ZIP, My Projects, dan retry.
 
 ## 9. Future Considerations / Roadmap
 
@@ -376,15 +376,16 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 3. **Job list API (`GET /api/jobs`, diputuskan 29 November 2026):** Respons menggunakan pagination `page`/`limit` (maksimum 100), urutan `createdAt` menurun, dan field mengikuti mapper implementasi. Filter tambahan belum disediakan.
 4. **Retry semantics:** Tetapkan data apa yang dikirim saat retry (khususnya untuk input file upload, karena `source.*` dihapus setelah render selesai), serta apakah Job baru menyimpan referensi ke Job asal.
 5. **Disk growth & manual deletion:** Job dan hasilnya tidak dihapus otomatis, sehingga penggunaan disk terus bertambah. Tentukan apakah dan bagaimana pengguna dapat menghapus Job secara manual, serta menjaga konsistensi penghapusan direktori Job dan metadata PostgreSQL bila fitur itu ditambahkan.
-6. **LLM failure handling (diputuskan 30 November 2026):** Worker melakukan chunking transkrip, meminta JSON ke Ollama, lalu memvalidasi setiap item. Bila seluruh respons tidak valid, Job gagal dengan pesan "Analisis AI gagal menghasilkan klip yang valid." Bila tidak ada klip yang mencapai ambang skor, Job gagal dengan pesan yang menyarankan video atau opsi durasi lain. Fallback heuristik tidak digunakan.
+6. **LLM failure handling (diputuskan 30 November 2026):** Worker melakukan chunking transkrip, meminta JSON ke Cloudflare Workers AI, lalu memvalidasi setiap item. Bila seluruh respons tidak valid, Job gagal dengan pesan "Analisis AI gagal menghasilkan klip yang valid." Bila tidak ada klip yang mencapai ambang skor, Job gagal dengan pesan yang menyarankan video atau opsi durasi lain. Fallback heuristik tidak digunakan.
 7. **Aspect-ratio conversion (diputuskan 30 November 2026):** Frame sumber diskalakan agar muat lalu di-pad (letterbox) ke kanvas output; tidak ada crop otomatis. Resolusi: `9:16` 1080×1920 (bawaan), `16:9` 1920×1080, `1:1` 1080×1080. Output H.264/AAC, `yuv420p`, `+faststart`, loudness dinormalisasi.
 8. **Quality threshold calibration:** Ambang awal skor klip adalah 7/10 dan dapat diatur melalui `CLIP_MIN_SCORE`. Nilai final dikalibrasi berdasarkan pengujian pada video nyata.
 9. **Performance calibration:** Kalibrasi batas upload, durasi video, model Whisper, dan target waktu proses berdasarkan perangkat pengguna.
 10. **Persistent queue:** Antrean persisten seperti Redis/BullMQ tetap di luar scope MVP dan hanya perlu dipertimbangkan jika kebutuhan arsitektur berubah.
 11. **Operational observability and deployment:** Strategi logging, monitoring, process supervision, containerization, dan CI/CD belum ditentukan.
 12. **Authentication & per-user separation (di luar scope MVP):** Login/register dan pemisahan Job berdasarkan user tidak dikerjakan di MVP. Bila kelak dibutuhkan, Job perlu relasi ke user dan `GET /api/jobs` perlu disaring berdasarkan user.
-13. **Bounded LLM analysis (diputuskan 3 Desember 2026):** Setiap panggilan analisis memakai JSON schema terstruktur, maksimum 2 klip per chunk, judul maksimum 80 karakter, alasan maksimum 200 karakter, dan `num_predict` 768 token. Tujuannya mencegah generasi panjang yang melewati timeout. `OLLAMA_TIMEOUT_SECONDS` menjadi 900 detik dan `WORKER_JOB_TIMEOUT_MS` menjadi 7200000 agar video 60 menit dapat selesai pada CPU tanpa GPU.
+13. **Bounded LLM analysis (diputuskan 3 Desember 2026):** Setiap panggilan analisis memakai JSON schema terstruktur, maksimum 2 klip per chunk, judul maksimum 80 karakter, alasan maksimum 200 karakter, dan `num_predict` 768 token. Tujuannya mencegah generasi panjang yang melewati timeout. `OLLAMA_TIMEOUT_SECONDS` menjadi 900 detik dan `WORKER_JOB_TIMEOUT_MS` menjadi 7200000 agar video 60 menit dapat selesai pada CPU tanpa GPU. Timeout Ollama kemudian diganti oleh keputusan #15.
 14. **Transkripsi tetap sequential (diputuskan 3 Desember 2026):** `BatchedInferencePipeline` faster-whisper diuji pada mesin CPU target dan hanya memberi percepatan 1,2–1,4× dengan `beam_size=5`, sambil menggabungkan 102 segmen menjadi 14 segmen kasar yang mempersulit pemetaan `start_id`/`end_id` per chunk. `beam_size=1` lebih cepat (1,7×) tetapi menurunkan akurasi kata, dan `cpu_threads=8` justru lebih lambat daripada nilai bawaan. Karena itu pipeline tetap memakai transkripsi sequential dengan `beam_size=5`; waktu Job dipenuhi melalui timeout yang lebih longgar, bukan melalui penurunan kualitas transkrip.
+15. **LLM backend Cloudflare Workers AI (diputuskan 16 Desember 2026):** Ollama lokal diganti total oleh Cloudflare Workers AI melalui endpoint chat completions yang kompatibel OpenAI. Backend dipilih lewat `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, dan `CLOUDFLARE_MODEL`; `LLM_BACKEND`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, dan `LLM_NUM_CTX` dihapus. JSON schema dikirim lewat `response_format.type = "json_schema"`, batas output tetap 768 token (`max_tokens`), dan timeout per panggilan menjadi `LLM_TIMEOUT_SECONDS` (bawaan 120 detik). Label `engine` pada Job menjadi `Cloudflare <model>`. Kuota gratis Workers AI (10.000 Neuron/hari) bersifat hard cap: bila habis atau kredensial salah, Job gagal dengan pesan "Layanan analisis AI sedang tidak tersedia." dan tidak ada fallback heuristik.
 
 ## 10. Project Identification
 
@@ -396,7 +397,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 
 **Primary Contact/Team:** Tidak tercantum dalam PRD.
 
-**Date of Last Update:** 2026-12-02
+**Date of Last Update:** 2026-12-16
 
 ## 11. Glossary / Acronyms
 
@@ -413,7 +414,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 | Stage | Tahap pemrosesan Job: `prepare`, `transcribe`, `analyze`, `render`, dan `done`. |
 | Progress | Persentase kemajuan pemrosesan Job dari 0 sampai 100. |
 | Whisper | Model/tool transkripsi yang menghasilkan teks beserta timestamp per kata. |
-| Ollama | Runtime lokal untuk menjalankan LLM yang digunakan dalam analisis dan pemilihan momen. |
+| Cloudflare Workers AI | Layanan inference LLM berbasis API yang digunakan dalam analisis dan pemilihan momen. |
 | FFmpeg | Tool pemrosesan media yang digunakan untuk merender klip video. |
 | ffprobe | Tool untuk memeriksa informasi teknis file media dan hasil render. |
 | yt-dlp | Tool untuk mengunduh video dari URL publik yang didukung. |

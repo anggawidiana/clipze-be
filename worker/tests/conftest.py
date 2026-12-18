@@ -163,7 +163,9 @@ def settings(tmp_path) -> Settings:
     return Settings(
         data_dir=tmp_path / "data",
         internal_api_token="test-token",
-        ollama_model="test-model",
+        cloudflare_account_id="test-account",
+        cloudflare_api_token="test-cloudflare-token",
+        cloudflare_model="@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         callback_max_retries=0,
         callback_backoff_seconds=0.0,
         _env_file=None,

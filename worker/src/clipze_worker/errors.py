@@ -39,7 +39,7 @@ class NoSpeechError(WorkerError):
 
 
 class LlmUnavailableError(WorkerError):
-    default_message = "Layanan analisis AI (Ollama) tidak berjalan."
+    default_message = "Layanan analisis AI sedang tidak tersedia."
 
 
 class LlmInvalidResponseError(WorkerError):

@@ -124,7 +124,7 @@ def test_process_job_reports_clips_and_complete(
     _, complete = fake_callbacks.complete_updates[0]
     assert complete.title == "Momen terbaik"
     assert complete.thumbnailPath == "thumbnail.jpg"
-    assert complete.engine == "Ollama test-model"
+    assert complete.engine == "Cloudflare @cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
     assert not source.exists()
     assert (job_dir / "transcript.json").exists()

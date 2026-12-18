@@ -95,7 +95,7 @@ def process_job(
     callbacks.send_clips(payload.jobId, clips)
 
     title = candidates[0].title or f"Klip {payload.jobId}"
-    engine = f"Ollama {settings.ollama_model}"[:100]
+    engine = f"Cloudflare {settings.cloudflare_model}"[:100]
 
     callbacks.send_complete(
         payload.jobId,

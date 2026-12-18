@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 from ..config import Settings
 from .adapters import (
+    CloudflareClient,
     Downloader,
     LlmClient,
-    OllamaClient,
     Transcriber,
     WhisperTranscriber,
     YtDlpDownloader,
@@ -30,5 +30,5 @@ def build_components(settings: Settings) -> PipelineComponents:
     return PipelineComponents(
         downloader=YtDlpDownloader(),
         transcriber=WhisperTranscriber(settings),
-        llm=OllamaClient(settings),
+        llm=CloudflareClient(settings),
     )

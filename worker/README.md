@@ -13,7 +13,7 @@ The Worker never talks to PostgreSQL and never exposes a public API.
 POST /internal/jobs
   prepare    resolve/upload source, yt-dlp download, ffprobe
   transcribe extract audio, faster-whisper with word timestamps
-  analyze    chunk transcript, local Ollama, validate and score clips
+  analyze    chunk transcript, Cloudflare Workers AI, validate and score clips
   render     FFmpeg clips, loudnorm, thumbnail, ffprobe verification
   callbacks  POST /internal/jobs/:id/{progress,clips,complete,fail}
 ```
@@ -25,8 +25,9 @@ NestJS. A second dispatch for an active Job is rejected with `409`.
 
 - Python 3.11+ (3.12 recommended)
 - `ffmpeg` and `ffprobe` on `PATH`
-- Local [Ollama](https://ollama.com/) with a chat model installed, for example
-  `ollama pull qwen2.5:3b`
+- A Cloudflare account with [Workers AI](https://developers.cloudflare.com/workers-ai/)
+  enabled, an API token, and the account ID
+- Internet access for transcript analysis through the Workers AI API
 - NestJS running with `WORKER_URL` and `INTERNAL_API_TOKEN` configured
 - The Worker and NestJS must resolve `DATA_DIR` to the same directory
 
@@ -49,7 +50,8 @@ On macOS/Linux use `python3 -m venv .venv` and
 Edit `.env` and set at least:
 
 - `INTERNAL_API_TOKEN`, the same value used by NestJS
-- `OLLAMA_MODEL`, a model that is already installed
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_MODEL`, for example `@cf/meta/llama-3.3-70b-instruct-fp8-fast`
 - `DATA_DIR`, normally `../data` when running from `worker/`
 
 ## Run
@@ -86,12 +88,11 @@ INTERNAL_API_TOKEN=change-me
 | `WHISPER_MODEL` | `small` | faster-whisper model name |
 | `WHISPER_COMPUTE` | `int8` | `int8`, `int8_float16`, `float16`, or `float32` |
 | `WHISPER_DEVICE` | `auto` | `auto`, `cpu`, or `cuda` |
-| `LLM_BACKEND` | `ollama` | Only `ollama` is supported |
-| `OLLAMA_URL` | `http://localhost:11434` | Ollama server |
-| `OLLAMA_MODEL` | required | Ollama chat model |
-| `OLLAMA_TIMEOUT_SECONDS` | `900` | Read timeout for one analysis call |
+| `CLOUDFLARE_ACCOUNT_ID` | required | Cloudflare account ID |
+| `CLOUDFLARE_API_TOKEN` | required | API token with Workers AI access |
+| `CLOUDFLARE_MODEL` | required | Workers AI chat model ID (must support JSON mode) |
+| `LLM_TIMEOUT_SECONDS` | `120` | Read timeout for one analysis call |
 | `LLM_CHUNK_CHARS` | `6000` | Transcript characters per LLM call |
-| `LLM_NUM_CTX` | `8192` | Ollama context size |
 | `CLIP_MIN_SCORE` | `7` | Minimum clip score (1-10) |
 | `FFMPEG_PATH` | `ffmpeg` | FFmpeg binary |
 | `FFPROBE_PATH` | `ffprobe` | ffprobe binary |
@@ -153,8 +154,13 @@ Integration tests marked `integration` need `ffmpeg`/`ffprobe`; run them with:
 
 - **401 from the Worker**: `INTERNAL_API_TOKEN` differs from NestJS.
 - **Job stuck in `queued`**: check `WORKER_URL` in NestJS and `GET /health`.
-- **Ollama error**: run `ollama list` and make sure `OLLAMA_MODEL` exists;
-  check `OLLAMA_URL`.
+- **Cloudflare error**: check `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+  and that `CLOUDFLARE_MODEL` exists in Workers AI and supports JSON mode. A
+  `401`/`403` means invalid credentials, while a daily quota exhaustion on the
+  free plan also fails the Job.
+- **`Model has been deprecated` (HTTP 410)**: Cloudflare retires models
+  periodically. Pick an active replacement from the Workers AI catalog, prefer
+  one without long reasoning output, and update `CLOUDFLARE_MODEL`.
 - **Whisper is slow**: use a smaller `WHISPER_MODEL` or set
   `WHISPER_COMPUTE=float16` on a supported GPU.
 - **`ffmpeg` not found**: install FFmpeg and/or set `FFMPEG_PATH` and

@@ -34,7 +34,7 @@ SNAP_TOLERANCE_SECONDS = 0.75
 
 # Long podcasts produce many transcript chunks. Every chunk is one LLM request,
 # so the generated JSON must stay small; otherwise a single slow request can
-# exceed OLLAMA_TIMEOUT_SECONDS and fail the whole Job.
+# exceed LLM_TIMEOUT_SECONDS and fail the whole Job.
 MAX_CLIPS_PER_CHUNK = 2
 MAX_TITLE_CHARS = 80
 MAX_REASON_CHARS = 200
@@ -84,11 +84,11 @@ def build_system_prompt(min_duration: float, max_duration: float) -> str:
 
 
 def build_clip_response_schema() -> dict[str, Any]:
-    """JSON schema for Ollama structured output.
+    """JSON schema for Cloudflare Workers AI structured output.
 
     Constraining the schema keeps the generated JSON small and valid, which
     matters because a single chunk request must finish within the configured
-    Ollama timeout.
+    LLM timeout.
     """
 
     return {

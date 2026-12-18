@@ -11,7 +11,9 @@ from clipze_worker.config import Settings
 def build_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "internal_api_token": "token",
-        "ollama_model": "llama3.1:8b",
+        "cloudflare_account_id": "account",
+        "cloudflare_api_token": "cloudflare-token",
+        "cloudflare_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "_env_file": None,
     }
     values.update(overrides)
@@ -28,28 +30,39 @@ def test_defaults_match_the_documented_contract() -> None:
     assert settings.whisper_model == "small"
     assert settings.whisper_compute == "int8"
     assert settings.whisper_device == "auto"
-    assert settings.llm_backend == "ollama"
-    assert settings.ollama_url == "http://localhost:11434"
+    assert settings.cloudflare_model == "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     assert settings.llm_chunk_chars == 6000
-    assert settings.llm_num_ctx == 8192
-    assert settings.ollama_timeout_seconds == 900
+    assert settings.llm_timeout_seconds == 120
     assert settings.clip_min_score == 7
     assert settings.callback_max_retries == 3
 
 
-def test_internal_token_and_ollama_model_are_required(
+def test_internal_token_and_cloudflare_settings_are_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_MODEL", raising=False)
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
 
 
-def test_only_ollama_is_accepted() -> None:
+@pytest.mark.parametrize(
+    "field",
+    ["cloudflare_account_id", "cloudflare_api_token", "cloudflare_model"],
+)
+def test_cloudflare_fields_must_not_be_empty(field: str) -> None:
     with pytest.raises(ValidationError):
-        build_settings(llm_backend="openai")
+        build_settings(**{field: ""})
+
+
+def test_cloudflare_api_token_is_masked() -> None:
+    settings = build_settings()
+
+    assert settings.cloudflare_api_token.get_secret_value() == "cloudflare-token"
+    assert "cloudflare-token" not in repr(settings)
 
 
 def test_whisper_compute_must_be_supported() -> None:

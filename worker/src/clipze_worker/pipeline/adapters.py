@@ -216,19 +216,31 @@ class WhisperTranscriber:
         )
 
 
-class OllamaClient:
-    """Calls a local Ollama model and returns a JSON object."""
+class CloudflareClient:
+    """Calls a Cloudflare Workers AI chat model and returns a JSON object."""
 
-    # Hard ceiling for one chunk response. At the measured CPU throughput
-    # (~6 tokens/second) this keeps a single request well under the Ollama
-    # timeout instead of letting the model generate until it is cut off.
+    API_BASE_URL = "https://api.cloudflare.com/client/v4/accounts"
+
+    # Hard ceiling for one chunk response. The schema already limits the
+    # number of clips and field lengths; this keeps a single request bounded.
     MAX_RESPONSE_TOKENS = 768
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self._settings = settings
         self._client = httpx.Client(
-            base_url=settings.ollama_url.rstrip("/"),
-            timeout=httpx.Timeout(settings.ollama_timeout_seconds, connect=10.0),
+            timeout=httpx.Timeout(settings.llm_timeout_seconds, connect=10.0),
+            transport=transport,
+        )
+
+    @property
+    def endpoint_url(self) -> str:
+        return (
+            f"{self.API_BASE_URL}/{self._settings.cloudflare_account_id}"
+            "/ai/v1/chat/completions"
         )
 
     def close(self) -> None:
@@ -244,32 +256,49 @@ class OllamaClient:
         if cancel.is_set():
             raise Cancelled()
 
+        if response_schema is not None:
+            response_format = {
+                "type": "json_schema",
+                "json_schema": response_schema,
+            }
+        else:
+            response_format = {"type": "json_object"}
+
         payload = {
-            "model": self._settings.ollama_model,
+            "model": self._settings.cloudflare_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             "stream": False,
-            "format": response_schema if response_schema is not None else "json",
-            "options": {
-                "temperature": 0.2,
-                "num_ctx": self._settings.llm_num_ctx,
-                "num_predict": self.MAX_RESPONSE_TOKENS,
-            },
+            "response_format": response_format,
+            "temperature": 0.2,
+            "max_tokens": self.MAX_RESPONSE_TOKENS,
+        }
+        headers = {
+            "Authorization": (
+                f"Bearer {self._settings.cloudflare_api_token.get_secret_value()}"
+            ),
+            "Content-Type": "application/json",
         }
 
         try:
-            response = self._client.post("/api/chat", json=payload)
+            response = self._client.post(
+                self.endpoint_url, json=payload, headers=headers
+            )
         except httpx.HTTPError as error:
             raise LlmUnavailableError() from error
 
         if response.status_code >= 400:
             logger.warning(
-                "Ollama mengembalikan status %d: %s",
+                "Cloudflare Workers AI mengembalikan status %d: %s",
                 response.status_code,
                 response.text[:1000],
             )
+
+            if "json mode couldn't be met" in response.text.lower():
+                raise LlmInvalidResponseError()
+
             raise LlmUnavailableError()
 
         try:
@@ -277,7 +306,9 @@ class OllamaClient:
         except ValueError as error:
             raise LlmInvalidResponseError() from error
 
-        message = data.get("message") if isinstance(data, dict) else None
+        choices = data.get("choices") if isinstance(data, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
 
         if not isinstance(content, str) or not content.strip():

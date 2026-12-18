@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SUPPORTED_WHISPER_COMPUTE_TYPES = {
@@ -35,12 +35,11 @@ class Settings(BaseSettings):
     whisper_compute: str = "int8"
     whisper_device: str = "auto"
 
-    llm_backend: str = "ollama"
-    ollama_url: str = "http://localhost:11434"
-    ollama_model: str = Field(min_length=1)
+    cloudflare_account_id: str = Field(min_length=1)
+    cloudflare_api_token: SecretStr = Field(min_length=1)
+    cloudflare_model: str = Field(min_length=1)
     llm_chunk_chars: int = Field(default=6000, ge=500)
-    llm_num_ctx: int = Field(default=8192, ge=512)
-    ollama_timeout_seconds: float = Field(default=900.0, gt=0)
+    llm_timeout_seconds: float = Field(default=120.0, gt=0)
     clip_min_score: int = Field(default=7, ge=1, le=10)
 
     ffmpeg_path: str = "ffmpeg"
@@ -50,13 +49,6 @@ class Settings(BaseSettings):
     callback_max_retries: int = Field(default=3, ge=0, le=10)
     callback_backoff_seconds: float = Field(default=0.5, ge=0)
     log_level: str = "INFO"
-
-    @field_validator("llm_backend")
-    @classmethod
-    def _validate_llm_backend(cls, value: str) -> str:
-        if value.strip().lower() != "ollama":
-            raise ValueError("LLM_BACKEND harus 'ollama' pada MVP.")
-        return "ollama"
 
     @field_validator("whisper_compute")
     @classmethod
