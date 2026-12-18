@@ -42,6 +42,23 @@ export class JobQueueService implements OnModuleDestroy {
     await this.drainPromise;
   }
 
+  /**
+   * Drops a Job that has not started yet, used when the Job is deleted.
+   * Returns `false` when the Job is no longer pending in the queue.
+   */
+  remove(jobId: string): boolean {
+    const index = this.queue.indexOf(jobId);
+
+    if (index === -1) {
+      return false;
+    }
+
+    this.queue.splice(index, 1);
+    this.logger.log(`Job ${jobId} dikeluarkan dari antrean.`);
+
+    return true;
+  }
+
   get pendingCount(): number {
     return this.queue.length;
   }

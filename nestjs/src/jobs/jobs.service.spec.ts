@@ -1,4 +1,10 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Clip, Job } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { JobListQueryDto } from './dto/job-list-query.dto.js';
@@ -40,6 +46,7 @@ interface PrismaMock {
     count: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
   };
   clip: {
     upsert: ReturnType<typeof vi.fn>;
@@ -56,7 +63,7 @@ describe('JobsService', () => {
     removeTempFile: ReturnType<typeof vi.fn>;
     assertStoredFileName: ReturnType<typeof vi.fn>;
   };
-  let queue: { enqueue: ReturnType<typeof vi.fn> };
+  let queue: { enqueue: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
   let service: JobsService;
 
   beforeEach(() => {
@@ -67,6 +74,7 @@ describe('JobsService', () => {
         count: vi.fn(),
         findMany: vi.fn(),
         updateMany: vi.fn(),
+        deleteMany: vi.fn(),
       },
       clip: {
         upsert: vi.fn(),
@@ -82,7 +90,7 @@ describe('JobsService', () => {
       removeTempFile: vi.fn().mockResolvedValue(undefined),
       assertStoredFileName: vi.fn((fileName: string) => fileName),
     };
-    queue = { enqueue: vi.fn() };
+    queue = { enqueue: vi.fn(), remove: vi.fn() };
     service = new JobsService(
       prisma as unknown as PrismaService,
       files as unknown as JobFilesService,
@@ -214,6 +222,91 @@ describe('JobsService', () => {
       expect((error as NotFoundException).getResponse()).toMatchObject({
         code: 'JOB_NOT_FOUND',
       });
+    });
+  });
+
+  describe('remove', () => {
+    it('removes the job directory before deleting the database row', async () => {
+      prisma.job.findUnique.mockResolvedValue({ id: JOB_ID, status: 'done' });
+      prisma.job.deleteMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.remove(JOB_ID);
+
+      expect(files.removeJobDir).toHaveBeenCalledWith(JOB_ID);
+      expect(prisma.job.deleteMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID },
+      });
+      expect(queue.remove).toHaveBeenCalledWith(JOB_ID);
+      expect(result.data).toEqual({ id: JOB_ID });
+      const directoryRemovedAt =
+        files.removeJobDir.mock.invocationCallOrder[0] ?? 0;
+      const rowDeletedAt =
+        prisma.job.deleteMany.mock.invocationCallOrder[0] ?? 0;
+      expect(directoryRemovedAt).toBeLessThan(rowDeletedAt);
+    });
+
+    it('returns 404 for an invalid job id without touching storage', async () => {
+      const error = await service
+        .remove('not-a-job')
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(NotFoundException);
+      expect((error as NotFoundException).getResponse()).toMatchObject({
+        code: 'JOB_NOT_FOUND',
+      });
+      expect(prisma.job.findUnique).not.toHaveBeenCalled();
+      expect(files.removeJobDir).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 when the job does not exist', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+
+      const error = await service
+        .remove(JOB_ID)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(NotFoundException);
+      expect((error as NotFoundException).getResponse()).toMatchObject({
+        code: 'JOB_NOT_FOUND',
+      });
+      expect(files.removeJobDir).not.toHaveBeenCalled();
+      expect(prisma.job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects deleting a running Job without removing anything', async () => {
+      prisma.job.findUnique.mockResolvedValue({ id: JOB_ID, status: 'running' });
+
+      const error = await service
+        .remove(JOB_ID)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getResponse()).toMatchObject({
+        code: 'JOB_NOT_DELETABLE',
+      });
+      expect(queue.remove).not.toHaveBeenCalled();
+      expect(files.removeJobDir).not.toHaveBeenCalled();
+      expect(prisma.job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps the database row when the directory cannot be removed', async () => {
+      const logger = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      prisma.job.findUnique.mockResolvedValue({ id: JOB_ID, status: 'error' });
+      files.removeJobDir.mockRejectedValue(new Error('EBUSY'));
+
+      const error = await service
+        .remove(JOB_ID)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      expect(
+        (error as InternalServerErrorException).getResponse(),
+      ).toMatchObject({ code: 'JOB_DELETE_FAILED' });
+      expect(prisma.job.deleteMany).not.toHaveBeenCalled();
+
+      logger.mockRestore();
     });
   });
 

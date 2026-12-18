@@ -282,6 +282,108 @@ describe('Jobs (e2e)', () => {
     });
   });
 
+  it('deletes a Job with its clips and files', async () => {
+    const job = await createUrlJob();
+    const clipId = randomUUID();
+    const jobDirectory = join(dataDir, 'jobs', job.id);
+
+    await mkdir(jobDirectory, { recursive: true });
+    await writeFile(join(jobDirectory, 'clip-01.mp4'), Buffer.from('clip'));
+    await prisma.clip.create({
+      data: {
+        id: clipId,
+        jobId: job.id,
+        order: 1,
+        score: 8,
+        startSeconds: 0,
+        endSeconds: 10,
+        fileName: 'clip-01.mp4',
+      },
+    });
+
+    const response = await request(app.getHttpServer())
+      .delete(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      success: true,
+      data: { id: job.id },
+      meta: null,
+    });
+
+    await expect(stat(jobDirectory)).rejects.toThrow();
+    await expect(
+      prisma.clip.count({ where: { jobId: job.id } }),
+    ).resolves.toBe(0);
+    await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}/clips`))
+      .expect(404);
+
+    const listResponse = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const list = listResponse.body as ListBody;
+
+    expect(list.data.some((item) => item.id === job.id)).toBe(false);
+  });
+
+  it('returns 404 when deleting a Job that does not exist', async () => {
+    const response = await request(app.getHttpServer())
+      .delete(apiUrl(`/jobs/${MISSING_JOB_ID}`))
+      .expect(404);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: { code: 'JOB_NOT_FOUND' },
+    });
+  });
+
+  it('returns 404 when deleting a Job with an invalid id', async () => {
+    const response = await request(app.getHttpServer())
+      .delete(apiUrl('/jobs/not-a-job'))
+      .expect(404);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: { code: 'JOB_NOT_FOUND' },
+    });
+  });
+
+  it('rejects deleting a running Job', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const job = await createUrlJob();
+      await waitForWorkerJob(job.id);
+      await waitForJobStatus(job.id, 'running');
+
+      const response = await request(app.getHttpServer())
+        .delete(apiUrl(`/jobs/${job.id}`))
+        .expect(409);
+
+      expect(response.body as ErrorBody).toMatchObject({
+        success: false,
+        error: { code: 'JOB_NOT_DELETABLE' },
+      });
+
+      await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}`))
+        .expect(200);
+      await expect(
+        stat(join(dataDir, 'jobs', job.id)),
+      ).resolves.toBeDefined();
+
+      await postInternal(`/jobs/${job.id}/fail`, {
+        message: 'Dibatalkan untuk pengujian.',
+      }).expect(200);
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
   it('rejects a request that sends both a file and a URL', async () => {
     const response = await request(app.getHttpServer())
       .post(apiUrl('/jobs'))

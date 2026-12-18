@@ -36,6 +36,36 @@ describe('JobQueueService', () => {
     expect(queue.pendingCount).toBe(0);
   });
 
+  it('removes a pending job before it is dispatched', async () => {
+    const calls: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const dispatcher = createDispatcher(async (jobId) => {
+      calls.push(jobId);
+      if (jobId === 'a') {
+        await firstGate;
+      }
+    });
+    const queue = new JobQueueService(dispatcher);
+
+    queue.enqueue('a');
+    queue.enqueue('b');
+    await Promise.resolve();
+    expect(queue.pendingCount).toBe(1);
+
+    expect(queue.remove('b')).toBe(true);
+    expect(queue.remove('b')).toBe(false);
+    expect(queue.pendingCount).toBe(0);
+
+    releaseFirst();
+    await queue.whenIdle();
+
+    expect(calls).toEqual(['a']);
+    expect(queue.pendingCount).toBe(0);
+  });
+
   it('continues with the next job when a dispatch fails', async () => {
     const calls: string[] = [];
     const logger = vi

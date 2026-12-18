@@ -1,8 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   forwardRef,
   Inject,
   Injectable,
+  InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
@@ -33,11 +36,13 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 
 @Injectable()
 export class JobsService {
+  private readonly logger = new Logger(JobsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly files: JobFilesService,
     @Inject(forwardRef(() => JobQueueService))
-    private readonly queue: Pick<JobQueueService, 'enqueue'>,
+    private readonly queue: Pick<JobQueueService, 'enqueue' | 'remove'>,
   ) {}
 
   async create(
@@ -169,6 +174,53 @@ export class JobsService {
     }
 
     return { jobId: job.id, thumbnailPath: job.thumbnailPath };
+  }
+
+  /**
+   * Deletes a Job with its Clips and its directory under `data/jobs`.
+   * Files are removed first: when that fails the metadata is kept so the user
+   * can retry and no Job is left pointing at missing media.
+   */
+  async remove(id: string): Promise<ApiResult<{ id: string }>> {
+    this.assertJobId(id);
+
+    const job = await this.prisma.job.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    });
+
+    if (!job) {
+      throw this.jobNotFound();
+    }
+
+    if (job.status === 'running') {
+      throw new ConflictException({
+        code: 'JOB_NOT_DELETABLE',
+        message: 'Job sedang diproses dan belum dapat dihapus.',
+      });
+    }
+
+    this.queue.remove(id);
+
+    try {
+      await this.files.removeJobDir(id);
+    } catch (error) {
+      this.logger.error(
+        `Gagal menghapus direktori Job ${id}.`,
+        error instanceof Error ? error.stack : String(error),
+      );
+
+      throw new InternalServerErrorException({
+        code: 'JOB_DELETE_FAILED',
+        message: 'Job gagal dihapus. Silakan coba lagi.',
+      });
+    }
+
+    // A concurrent second delete finds the files already gone; deleting the row
+    // with `deleteMany` keeps that request successful instead of raising P2025.
+    await this.prisma.job.deleteMany({ where: { id } });
+
+    return new ApiResult({ id });
   }
 
   /**

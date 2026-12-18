@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Logger,
   Param,
   Post,
@@ -59,6 +61,12 @@ export class JobsController {
   @Get(':id')
   findOne(@Param('id') id: string): Promise<ApiResult<JobDetailResponse>> {
     return this.jobs.findOne(id);
+  }
+
+  @Delete(':id')
+  @HttpCode(200)
+  remove(@Param('id') id: string): Promise<ApiResult<{ id: string }>> {
+    return this.jobs.remove(id);
   }
 
   @Get(':id/download')
