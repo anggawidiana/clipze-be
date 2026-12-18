@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Pembaruan 2 Desember 2026 menyelaraskan dokumentasi dengan implementasi aktual: endpoint klip berbasis `clipId`, ZIP di `/api/jobs/{id}/download`, tanpa `/api/status` publik, tanpa TTL, dan nama unduhan `clip-NN.mp4`. Pembaruan 3 Desember 2026 membatasi output LLM per chunk dan menaikkan timeout analisis agar video berdurasi 60 menit dapat selesai pada CPU. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Pembaruan 2 Desember 2026 menyelaraskan dokumentasi dengan implementasi aktual: endpoint klip berbasis `clipId`, ZIP di `/api/jobs/{id}/download`, tanpa `/api/status` publik, tanpa TTL, dan nama unduhan `clip-NN.mp4`. Pembaruan 3 Desember 2026 membatasi output LLM per chunk dan menaikkan timeout analisis agar video berdurasi 60 menit dapat selesai pada CPU. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan. Pembaruan 18 Desember 2026 menambahkan penghapusan Job manual melalui `DELETE /api/jobs/{id}`: metadata Job, Clip, dan direktori Job dihapus permanen, sedangkan Job berstatus `running` ditolak dengan 409.
 
 Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
 
@@ -98,6 +98,7 @@ NestJS menjadi satu-satunya backend yang berkomunikasi dengan frontend. Python W
 | `GET /api/jobs/{id}/clips/{clipId}/download` | Mengunduh satu klip dengan nama file `clip-NN.mp4`. |
 | `GET /api/jobs/{id}/download` | Mengunduh semua klip sebagai ZIP; 404 bila Job belum memiliki klip. |
 | `GET /api/jobs/{id}/thumbnail` | Mengambil thumbnail Job. |
+| `DELETE /api/jobs/{id}` | Menghapus permanen Job beserta Clip dan direktori `data/jobs/<job-id>`. 200 envelope `{ success, data: { id }, meta: null }`; 404 `JOB_NOT_FOUND` bila Job tidak ada atau id tidak valid; 409 `JOB_NOT_DELETABLE` bila Job masih `running`; 500 `JOB_DELETE_FAILED` bila direktori gagal dihapus (metadata dipertahankan agar dapat dicoba lagi). |
 
 Tidak ada endpoint status sistem publik seperti `/api/status`. Diagnostik dilakukan lewat log dan `GET /health` milik Python Worker.
 
@@ -131,7 +132,7 @@ Payload dispatch: `{ jobId, inputType, sourcePath, sourceUrl, options: { duratio
 
 ### Alur My Projects
 
-React memanggil `GET /api/jobs` untuk menampilkan seluruh Job yang tersimpan, dan membuka detail satu Job melalui `GET /api/jobs/{id}`. Karena tidak ada pemisahan berdasarkan user, daftar ini memuat semua Job di instalasi tersebut. Karena Job tidak dihapus otomatis, Job lama tetap muncul pada daftar.
+React memanggil `GET /api/jobs` untuk menampilkan seluruh Job yang tersimpan, dan membuka detail satu Job melalui `GET /api/jobs/{id}`. Karena tidak ada pemisahan berdasarkan user, daftar ini memuat semua Job di instalasi tersebut. Karena Job tidak dihapus otomatis, Job lama tetap muncul pada daftar. Pengguna dapat menghapus Job manual melalui `DELETE /api/jobs/{id}`; Job yang dihapus hilang dari daftar dan direktori `data/jobs/<job-id>` beserta metadata dan Clip-nya dihapus permanen.
 
 ### Alur retry
 
@@ -314,7 +315,9 @@ Nilai bawaan dan pembagian variabel yang dibaca oleh NestJS atau Python Worker h
 **Cleanup & Retention:**
 - Job (metadata di PostgreSQL) beserta file hasilnya di `data/jobs/<job-id>` tidak dihapus otomatis. Tidak ada pembersihan berdasarkan TTL dan tidak ada pembersihan saat server dinyalakan.
 - File sumber (`source.*`) tetap dihapus setelah render selesai.
-- Konsekuensinya, penggunaan disk bertambah seiring jumlah Job. Mekanisme penghapusan manual oleh pengguna belum diputuskan dan tidak diasumsikan ada.
+- Pengguna dapat menghapus Job secara manual melalui `DELETE /api/jobs/{id}` untuk membebaskan ruang disk. Penghapusan bersifat permanen dan menghapus metadata Job, seluruh Clip (cascade), dan direktori `data/jobs/<job-id>`. Job berstatus `queued`, `done`, atau `error` dapat dihapus; Job `running` ditolak dengan 409 sampai prosesnya selesai. Job `queued` juga dikeluarkan dari antrean in-memory.
+- Konsistensi penghapusan: direktori Job dihapus terlebih dahulu, lalu baris Job dihapus dari PostgreSQL. Bila penghapusan direktori gagal, metadata dipertahankan dan API mengembalikan 500 `JOB_DELETE_FAILED` agar pengguna dapat mencoba lagi; sebaliknya tidak ada Job yang tertinggal menunjuk file yang sudah hilang.
+- Konsekuensinya, penggunaan disk bertambah seiring jumlah Job selama pengguna tidak menghapus Job lama secara manual.
 
 ## 7. Security Considerations
 
@@ -322,7 +325,7 @@ PRD belum menetapkan mekanisme keamanan secara lengkap. Hal-hal berikut merupaka
 
 **Authentication:** Tidak ada login/register. Aplikasi tidak memiliki akun pengguna dan API tidak mengautentikasi pemanggil.
 
-**Authorization:** Tidak ada pemisahan Job berdasarkan user. Siapa pun yang dapat mengakses API melihat semua Job melalui `GET /api/jobs` dan dapat mengakses stream/unduhan klip dari Job mana pun. Hal ini sejalan dengan model aplikasi yang dijalankan pemilik di komputernya sendiri; bila API dapat dijangkau dari luar mesin tersebut, akses perlu dibatasi di tingkat jaringan atau infrastruktur (belum ditentukan).
+**Authorization:** Tidak ada pemisahan Job berdasarkan user. Siapa pun yang dapat mengakses API melihat semua Job melalui `GET /api/jobs` dan dapat mengakses stream/unduhan klip dari Job mana pun, serta dapat menghapus Job mana pun melalui `DELETE /api/jobs/{id}`. Hal ini sejalan dengan model aplikasi yang dijalankan pemilik di komputernya sendiri; bila API dapat dijangkau dari luar mesin tersebut, akses perlu dibatasi di tingkat jaringan atau infrastruktur (belum ditentukan).
 
 **Service-to-Service Security:** Endpoint internal NestJS–Worker menggunakan shared token `INTERNAL_API_TOKEN` melalui header `X-Internal-Token`. Bila token belum dikonfigurasi, endpoint internal gagal tertutup (401). Mekanisme rotasi secret dan TLS internal belum ditentukan.
 
@@ -339,7 +342,7 @@ PRD belum menetapkan mekanisme keamanan secara lengkap. Hal-hal berikut merupaka
 **File & Resource Safety:**
 - File sumber dan hasil dipisahkan berdasarkan direktori Job.
 - Path file yang diakses melalui API harus ditentukan oleh backend, bukan berasal dari path arbitrer yang dikirim pengguna.
-- Karena tidak ada pembersihan otomatis, pertumbuhan penggunaan disk perlu dipantau secara operasional.
+- Karena tidak ada pembersihan otomatis, penghapusan manual lewat `DELETE /api/jobs/{id}` menjadi cara pemilik membebaskan ruang disk; pertumbuhan penggunaan disk tetap perlu dipantau secara operasional.
 - Batas pemrosesan satu Job pada satu waktu membantu membatasi penggunaan resource pada MVP.
 
 Detail implementasi pembatasan akses jaringan saat mengambil URL dan hardening proses Worker belum dijelaskan dalam PRD dan perlu ditetapkan saat implementasi. Perlindungan path traversal diterapkan dengan hanya menerima nama file tunggal (tanpa direktori) untuk file yang disimpan di direktori Job, dan validasi file berdasarkan konten didelegasikan ke ffprobe di Worker.
@@ -361,7 +364,7 @@ Detail implementasi pembatasan akses jaringan saat mengambil URL dan hardening p
 - Test kontrak Worker: validasi payload dispatch, autentikasi token, callback, retry/backoff, path safety, dan progress mapping.
 - Test pipeline Worker dengan adapter palsu untuk prepare/transcribe/analyze/render, serta test integrasi FFmpeg memakai video sintetis.
 - Test integrasi Prisma/PostgreSQL.
-- Test endpoint `GET /api/jobs` (daftar Job) dan alur retry sebagai Job baru melalui `POST /api/jobs`.
+- Test endpoint `GET /api/jobs` (daftar Job), alur retry sebagai Job baru melalui `POST /api/jobs`, serta penghapusan Job melalui `DELETE /api/jobs/{id}` (metadata + Clip + direktori ikut terhapus, 404 untuk id tidak ada/tidak valid, 409 untuk Job `running`, dan kegagalan hapus direktori mempertahankan metadata).
 - Gunakan video sintetis dari FFmpeg untuk test yang dapat diotomatisasi.
 - Gunakan ffprobe/FFmpeg untuk pemeriksaan semi-otomatis file hasil render.
 - Uji manual dengan set minimal 10 video nyata, termasuk variasi podcast, wawancara, tutorial, bahasa Indonesia/Inggris, dan durasi 5–60 menit.
@@ -375,7 +378,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 2. **Restart recovery (diputuskan 29 November 2026):** Job `queued` atau `running` yang terputus saat NestJS atau Worker restart dibiarkan apa adanya; tidak ada auto-resume pada MVP. Antrean persisten tidak termasuk scope.
 3. **Job list API (`GET /api/jobs`, diputuskan 29 November 2026):** Respons menggunakan pagination `page`/`limit` (maksimum 100), urutan `createdAt` menurun, dan field mengikuti mapper implementasi. Filter tambahan belum disediakan.
 4. **Retry semantics:** Tetapkan data apa yang dikirim saat retry (khususnya untuk input file upload, karena `source.*` dihapus setelah render selesai), serta apakah Job baru menyimpan referensi ke Job asal.
-5. **Disk growth & manual deletion:** Job dan hasilnya tidak dihapus otomatis, sehingga penggunaan disk terus bertambah. Tentukan apakah dan bagaimana pengguna dapat menghapus Job secara manual, serta menjaga konsistensi penghapusan direktori Job dan metadata PostgreSQL bila fitur itu ditambahkan.
+5. **Disk growth & manual deletion (diputuskan 18 Desember 2026):** Job dan hasilnya tetap tidak dihapus otomatis, sehingga penggunaan disk bertambah seiring jumlah Job. Pengguna dapat menghapus Job secara manual melalui `DELETE /api/jobs/{id}`. Penghapusan bersifat permanen dan menghapus direktori `data/jobs/<job-id>` terlebih dahulu, lalu baris Job (Clip ikut ter-cascade) di PostgreSQL; bila penghapusan direktori gagal, metadata dipertahankan dan API mengembalikan 500 `JOB_DELETE_FAILED` agar dapat dicoba lagi. Job `queued`, `done`, dan `error` dapat dihapus; Job `running` ditolak dengan 409 `JOB_NOT_DELETABLE` sampai prosesnya selesai.
 6. **LLM failure handling (diputuskan 30 November 2026):** Worker melakukan chunking transkrip, meminta JSON ke Cloudflare Workers AI, lalu memvalidasi setiap item. Bila seluruh respons tidak valid, Job gagal dengan pesan "Analisis AI gagal menghasilkan klip yang valid." Bila tidak ada klip yang mencapai ambang skor, Job gagal dengan pesan yang menyarankan video atau opsi durasi lain. Fallback heuristik tidak digunakan.
 7. **Aspect-ratio conversion (diputuskan 30 November 2026):** Frame sumber diskalakan agar muat lalu di-pad (letterbox) ke kanvas output; tidak ada crop otomatis. Resolusi: `9:16` 1080×1920 (bawaan), `16:9` 1920×1080, `1:1` 1080×1080. Output H.264/AAC, `yuv420p`, `+faststart`, loudness dinormalisasi.
 8. **Quality threshold calibration:** Ambang awal skor klip adalah 7/10 dan dapat diatur melalui `CLIP_MIN_SCORE`. Nilai final dikalibrasi berdasarkan pengujian pada video nyata.
@@ -397,14 +400,14 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 
 **Primary Contact/Team:** Tidak tercantum dalam PRD.
 
-**Date of Last Update:** 2026-12-16
+**Date of Last Update:** 2026-12-18
 
 ## 11. Glossary / Acronyms
 
 | Term | Definition |
 | --- | --- |
 | API | Application Programming Interface; antarmuka HTTP yang digunakan frontend untuk berkomunikasi dengan NestJS. |
-| Job | Satu permintaan pemrosesan video. Dalam MVP, satu video submission direpresentasikan oleh satu Job. Job tidak dimiliki user tertentu dan tidak dihapus otomatis. |
+| Job | Satu permintaan pemrosesan video. Dalam MVP, satu video submission direpresentasikan oleh satu Job. Job tidak dimiliki user tertentu dan tidak dihapus otomatis; pengguna dapat menghapusnya secara manual melalui `DELETE /api/jobs/{id}` (kecuali saat `running`). |
 | Clip | Potongan video hasil pemrosesan sebuah Job. Satu Job dapat menghasilkan nol atau lebih Clip. |
 | Job Manager | Bagian NestJS yang membuat Job, mengelola lifecycle dan antrean, serta menyimpan metadata. |
 | My Projects | Halaman frontend yang menampilkan daftar seluruh Job, diambil melalui `GET /api/jobs`. |

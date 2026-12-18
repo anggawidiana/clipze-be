@@ -65,6 +65,7 @@ Run NestJS commands from the `nestjs/` directory. These commands are taken from 
 - The API is the source of truth for Job state. The frontend obtains state from NestJS, including through polling; it must not communicate with the Worker directly.
 - NestJS serves clip preview and download endpoints. Generate stream/download URLs through the API; do not expose filesystem paths to the frontend.
 - Store Job and Clip metadata in PostgreSQL through Prisma. Store video and generated media files on the local shared filesystem, not in the database.
+- Job deletion is allowed through `DELETE /api/jobs/{id}` (hard delete of the Job row, its Clips, and the `data/jobs/<job-id>` directory). Keep the directory and metadata consistent, remove the directory before the database row, and reject deletion while the Job is `running` (409).
 - Follow the agreed retention behavior and environment configuration in the PRD/architecture. Do not invent defaults for unresolved retention or cleanup behavior.
 
 ## Code style and implementation
