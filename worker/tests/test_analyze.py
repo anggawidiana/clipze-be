@@ -553,4 +553,3 @@ def test_long_reason_is_truncated(settings, fake_callbacks, cancel_event) -> Non
     )
 
     assert len(result[0].reason) == MAX_REASON_CHARS
-
