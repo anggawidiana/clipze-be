@@ -28,6 +28,44 @@ class RunnerLike(Protocol):
     def cancel(self, job_id: str) -> bool: ...
 
 
+def _mask(value: str) -> str:
+    if len(value) <= 4:
+        return "***"
+
+    return f"***{value[-4:]}"
+
+
+def log_effective_settings(settings: Settings, target: logging.Logger) -> None:
+    """Logs non-secret runtime configuration so startup can be diagnosed."""
+
+    target.info(
+        "Konfigurasi efektif Worker: host=%s port=%d data_dir=%s nestjs_url=%s "
+        "whisper_model=%s whisper_compute=%s whisper_device=%s "
+        "cloudflare_account_id=%s cloudflare_model=%s llm_chunk_chars=%d "
+        "llm_timeout_seconds=%s clip_min_score=%d ffmpeg_path=%s "
+        "ffprobe_path=%s callback_timeout_seconds=%s callback_max_retries=%d "
+        "callback_backoff_seconds=%s log_level=%s",
+        settings.worker_host,
+        settings.worker_port,
+        settings.data_dir_resolved,
+        settings.nestjs_url,
+        settings.whisper_model,
+        settings.whisper_compute,
+        settings.whisper_device,
+        _mask(settings.cloudflare_account_id),
+        settings.cloudflare_model,
+        settings.llm_chunk_chars,
+        settings.llm_timeout_seconds,
+        settings.clip_min_score,
+        settings.ffmpeg_path,
+        settings.ffprobe_path,
+        settings.callback_timeout_seconds,
+        settings.callback_max_retries,
+        settings.callback_backoff_seconds,
+        settings.log_level,
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     runner: RunnerLike | None = None,
@@ -41,6 +79,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        log_effective_settings(resolved_settings, logger)
         runner.start()
 
         try:

@@ -69,6 +69,11 @@ or, after installation:
 The Worker binds to `127.0.0.1:8000` by default. `GET /health` is available
 without a token. Every other endpoint requires `X-Internal-Token`.
 
+On startup the Worker logs the effective non-secret configuration (host, port,
+data directory, NestJS URL, Whisper settings, Cloudflare model, limits, and
+tool paths). `INTERNAL_API_TOKEN` and `CLOUDFLARE_API_TOKEN` are never logged,
+and `CLOUDFLARE_ACCOUNT_ID` is masked to its last four characters.
+
 NestJS configuration:
 
 ```dotenv

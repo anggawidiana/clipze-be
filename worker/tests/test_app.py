@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 JOB_ID = "abcdef123456"
 
 
@@ -88,3 +90,25 @@ def test_cancel_invalid_job_id_returns_404_without_calling_runner(
 
     assert response.status_code == 404
     assert stub_runner.cancelled == []
+
+
+def test_startup_logs_effective_configuration_without_secrets(
+    settings, stub_runner, caplog
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from clipze_worker.app import create_app
+
+    configured = settings.model_copy(update={"whisper_model": "base"})
+    app = create_app(configured, runner=stub_runner)
+
+    with caplog.at_level(logging.INFO, logger="clipze_worker.app"), TestClient(app):
+        pass
+
+    assert "whisper_model=base" in caplog.text
+    assert f"ffmpeg_path={configured.ffmpeg_path}" in caplog.text
+    assert f"ffprobe_path={configured.ffprobe_path}" in caplog.text
+    assert configured.cloudflare_model in caplog.text
+    assert configured.internal_api_token not in caplog.text
+    assert configured.cloudflare_api_token.get_secret_value() not in caplog.text
+    assert configured.cloudflare_account_id not in caplog.text
