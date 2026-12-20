@@ -14,6 +14,10 @@ def main() -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # At INFO, httpx logs full request URLs, including the Cloudflare account
+    # ID segment. Keep HTTP client logs at WARNING.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     uvicorn.run(
         "clipze_worker.app:create_app",
         factory=True,
