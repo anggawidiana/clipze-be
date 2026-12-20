@@ -78,6 +78,11 @@ export class WorkerDispatchService {
       await completion;
     } catch (error) {
       this.registry.discard(job.id);
+
+      if (error instanceof WorkerJobTimeoutError) {
+        await this.cancel(job.id);
+      }
+
       await this.handleFailure(job.id, error);
     }
   }

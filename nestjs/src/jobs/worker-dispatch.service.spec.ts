@@ -7,6 +7,7 @@ const JOB_ID = 'a1b2c3d4e5f6';
 const ORIGINAL_ENV = {
   workerUrl: process.env.WORKER_URL,
   token: process.env.INTERNAL_API_TOKEN,
+  jobTimeoutMs: process.env.WORKER_JOB_TIMEOUT_MS,
 };
 
 function createJob(overrides: Partial<Job> = {}): Job {
@@ -77,6 +78,12 @@ describe('WorkerDispatchService', () => {
       delete process.env.INTERNAL_API_TOKEN;
     } else {
       process.env.INTERNAL_API_TOKEN = ORIGINAL_ENV.token;
+    }
+
+    if (ORIGINAL_ENV.jobTimeoutMs === undefined) {
+      delete process.env.WORKER_JOB_TIMEOUT_MS;
+    } else {
+      process.env.WORKER_JOB_TIMEOUT_MS = ORIGINAL_ENV.jobTimeoutMs;
     }
   });
 
@@ -154,6 +161,51 @@ describe('WorkerDispatchService', () => {
     expect(jobs.markError).toHaveBeenCalledWith(
       JOB_ID,
       'Worker tidak merespons tepat waktu.',
+    );
+  });
+
+  it('cancels the Worker job when the processing timeout expires', async () => {
+    process.env.WORKER_JOB_TIMEOUT_MS = '10';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 202 })
+      .mockResolvedValueOnce({ ok: true, status: 202 });
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, jobs } = createService(createJob());
+
+    await service.dispatch(JOB_ID);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [cancelUrl, cancelInit] = fetchMock.mock.calls[1] as [
+      URL,
+      { method: string; headers: Record<string, string> },
+    ];
+
+    expect(String(cancelUrl)).toBe(
+      `http://worker.test/internal/jobs/${JOB_ID}/cancel`,
+    );
+    expect(cancelInit.method).toBe('POST');
+    expect(cancelInit.headers['x-internal-token']).toBe('secret-token');
+    expect(jobs.markError).toHaveBeenCalledWith(
+      JOB_ID,
+      'Pemrosesan video melebihi batas waktu. Silakan coba lagi.',
+    );
+  });
+
+  it('still marks the Job as error when the cancel request fails', async () => {
+    process.env.WORKER_JOB_TIMEOUT_MS = '10';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 202 })
+      .mockRejectedValueOnce(new Error('network down'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, jobs } = createService(createJob());
+
+    await expect(service.dispatch(JOB_ID)).resolves.toBeUndefined();
+
+    expect(jobs.markError).toHaveBeenCalledWith(
+      JOB_ID,
+      'Pemrosesan video melebihi batas waktu. Silakan coba lagi.',
     );
   });
 
