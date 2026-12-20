@@ -40,11 +40,17 @@ export const jobUploadOptions = {
     callback: (error: Error | null, acceptFile: boolean) => void,
   ) => {
     const extension = extname(file.originalname).toLowerCase();
-    const isVideoMime = file.mimetype
-      .toLowerCase()
-      .startsWith(ALLOWED_VIDEO_MIME_PREFIX);
+    const mime = file.mimetype.toLowerCase().trim();
+    const isVideoMime = mime.startsWith(ALLOWED_VIDEO_MIME_PREFIX);
+    // Some clients (for example curl) send valid video files as generic
+    // binary data instead of a `video/*` MIME type.
+    const isGenericBinaryMime =
+      mime === 'application/octet-stream' || mime === 'binary/octet-stream';
 
-    if (!isVideoMime || !ALLOWED_VIDEO_EXTENSIONS.has(extension)) {
+    if (
+      !ALLOWED_VIDEO_EXTENSIONS.has(extension) ||
+      !(isVideoMime || isGenericBinaryMime || mime === '')
+    ) {
       callback(
         new UnsupportedMediaTypeException({
           code: 'UNSUPPORTED_MEDIA_TYPE',

@@ -65,6 +65,9 @@ describe('Jobs (e2e)', () => {
     dataDir = await mkdtemp(join(tmpdir(), 'clipze-jobs-e2e-'));
     process.env.DATA_DIR = dataDir;
     process.env.INTERNAL_API_TOKEN = INTERNAL_TOKEN;
+    // The Worker URL comes from a local .env in development; tests that need
+    // Worker dispatch set it explicitly so other Jobs stay queued.
+    delete process.env.WORKER_URL;
 
     workerServer = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -429,6 +432,43 @@ describe('Jobs (e2e)', () => {
       success: false,
       error: { code: 'UNSUPPORTED_MEDIA_TYPE' },
     });
+  });
+
+  it('accepts an allowed video extension sent as generic binary data', async () => {
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .attach('file', Buffer.from('fake video content'), {
+        filename: 'sample.mp4',
+        contentType: 'application/octet-stream',
+      })
+      .expect(201);
+
+    const job = (response.body as { data: JobBody }).data;
+    createdJobIds.push(job.id);
+
+    expect(job.inputType).toBe('upload');
+    const sourceFile = await stat(join(dataDir, 'jobs', job.id, 'source.mp4'));
+    expect(sourceFile.size).toBeGreaterThan(0);
+  });
+
+  it('rejects an allowed extension with a non-video MIME type', async () => {
+    await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .attach('file', Buffer.from('not a video'), {
+        filename: 'sample.mp4',
+        contentType: 'image/png',
+      })
+      .expect(415);
+  });
+
+  it('rejects a disallowed extension even with a video MIME type', async () => {
+    await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .attach('file', Buffer.from('not a video'), {
+        filename: 'sample.txt',
+        contentType: 'video/mp4',
+      })
+      .expect(415);
   });
 
   it('rejects unknown query parameters', async () => {
