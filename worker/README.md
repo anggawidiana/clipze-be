@@ -14,7 +14,7 @@ POST /internal/jobs
   prepare    resolve/upload source, yt-dlp download, ffprobe
   transcribe extract audio, faster-whisper with word timestamps
   analyze    chunk transcript, Cloudflare Workers AI, validate and score clips
-  render     FFmpeg clips, loudnorm, thumbnail, ffprobe verification
+  render     FFmpeg clips, loudnorm, smart reframe (optional), thumbnail, ffprobe verification
   callbacks  POST /internal/jobs/:id/{progress,clips,complete,fail}
 ```
 
@@ -31,7 +31,13 @@ NestJS. A second dispatch for an active Job is rejected with `409`.
 - NestJS running with `WORKER_URL` and `INTERNAL_API_TOKEN` configured
 - The Worker and NestJS must resolve `DATA_DIR` to the same directory
 
-Whisper models are downloaded by `faster-whisper` on first use.
+Whisper models are downloaded by `faster-whisper` on first use. Face detection
+for smart reframe uses `opencv-python-headless` (installed from
+`pyproject.toml`) and the bundled YuNet model at
+`src/clipze_worker/models/face_detection_yunet_2023mar.onnx` (MIT license, see
+`models/LICENSE`). If OpenCV or the model file is unavailable, the Worker logs a
+warning once and falls back to blur-fill for smart mode; `pad` mode never uses
+the detector.
 
 ## Setup
 
@@ -101,6 +107,8 @@ INTERNAL_API_TOKEN=change-me
 | `CLIP_MIN_SCORE` | `7` | Minimum clip score (1-10) |
 | `FFMPEG_PATH` | `ffmpeg` | FFmpeg binary |
 | `FFPROBE_PATH` | `ffprobe` | ffprobe binary |
+| `REFRAME_SAMPLE_FPS` | `2.0` | Frames per second sampled for smart reframe face detection (range >0 to 10) |
+| `REFRAME_FACE_MODEL_PATH` | bundled model | Optional path overriding the bundled YuNet ONNX model |
 | `CALLBACK_TIMEOUT_SECONDS` | `10` | Callback request timeout |
 | `CALLBACK_MAX_RETRIES` | `3` | Retries after the first attempt |
 | `CALLBACK_BACKOFF_SECONDS` | `0.5` | Initial retry backoff, doubled per retry |
@@ -137,7 +145,16 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
 - If no clip passes the threshold, the Job fails with a suggestion to try
   another video or duration.
 - Aspect ratio: `9:16` (default, 1080x1920), `16:9` (1920x1080), or `1:1`
-  (1080x1080). The full frame is letterboxed/padded, never cropped.
+  (1080x1080).
+- Framing mode: `pad` (default in the API/DB and when the payload omits
+  `framingMode`) scales the full frame to fit and pads it with black
+  (letterbox). `smart` plans framing per shot: static/group crop when all faces
+  in the shot fit the full target-ratio crop, a smoothed crop following a
+  single moving subject, or blur-fill (full frame over a blurred copy of the
+  same video) when faces are far apart or none are detected. Same-as-target
+  aspect ratios skip detection and use the full frame. Smart reframe never adds
+  zoom beyond the full crop and never fails a Job — planning/detection errors
+  fall back to `pad`/blur-fill, while cancellation still propagates.
 - Output: H.264, AAC, `yuv420p`, `+faststart`, loudness normalized to
   `I=-16:TP=-1.5:LRA=11`.
 
@@ -170,6 +187,11 @@ Integration tests marked `integration` need `ffmpeg`/`ffprobe`; run them with:
   `WHISPER_COMPUTE=float16` on a supported GPU.
 - **`ffmpeg` not found**: install FFmpeg and/or set `FFMPEG_PATH` and
   `FFPROBE_PATH`.
+- **Smart reframe always renders blur-fill**: ensure `opencv-python-headless`
+  is installed (re-run `pip install -e ".[dev]"` after pulling this change) and
+  that the bundled model exists under `src/clipze_worker/models/`. If
+  `REFRAME_FACE_MODEL_PATH` is set, verify the path. A missing model/OpenCV logs
+  one warning and does not fail the Job; `pad` mode is unaffected.
 - **`open() got an unexpected keyword argument 'metadata_errors'`**: PyAV 19
   is incompatible with faster-whisper 1.2.x. Re-run
   `pip install -e ".[dev]"` so the pinned `av<19` constraint is applied.

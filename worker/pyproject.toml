@@ -18,6 +18,9 @@ dependencies = [
   # removed. Keep the transitive PyAV dependency below 19.
   "av>=14,<19",
   "yt-dlp>=2024.8.6",
+  # Face detection for smart reframe (YuNet via FaceDetectorYN). The headless
+  # package avoids GUI/system libraries on servers.
+  "opencv-python-headless>=4.10,<5",
 ]
 
 [project.optional-dependencies]
@@ -31,6 +34,9 @@ clipze-worker = "clipze_worker.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+clipze_worker = ["models/*.onnx", "models/LICENSE", "models/README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -22,6 +22,7 @@ class JobOptions(BaseModel):
     durationSeconds: Literal[15, 30, 60] | None = None
     language: Literal["auto", "id", "en"] | None = None
     aspectRatio: Literal["9:16", "1:1", "16:9"] | None = None
+    framingMode: Literal["pad", "smart"] | None = None
 
 
 class JobPayload(BaseModel):

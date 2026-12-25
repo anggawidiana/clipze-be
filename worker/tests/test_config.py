@@ -35,6 +35,8 @@ def test_defaults_match_the_documented_contract() -> None:
     assert settings.llm_timeout_seconds == 120
     assert settings.clip_min_score == 7
     assert settings.callback_max_retries == 3
+    assert settings.reframe_sample_fps == 2.0
+    assert settings.reframe_face_model_path is None
 
 
 def test_internal_token_and_cloudflare_settings_are_required(
@@ -73,6 +75,19 @@ def test_whisper_compute_must_be_supported() -> None:
 def test_clip_score_must_stay_in_range() -> None:
     with pytest.raises(ValidationError):
         build_settings(clip_min_score=11)
+
+
+@pytest.mark.parametrize("value", [0, -1, 10.5])
+def test_reframe_sample_fps_must_be_within_range(value: float) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(reframe_sample_fps=value)
+
+
+def test_reframe_face_model_path_accepts_override(tmp_path: Path) -> None:
+    model = tmp_path / "model.onnx"
+    settings = build_settings(reframe_face_model_path=model)
+
+    assert settings.reframe_face_model_path == model
 
 
 def test_jobs_dir_is_resolved_from_data_dir(tmp_path: Path) -> None:

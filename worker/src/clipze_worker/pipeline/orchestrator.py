@@ -75,6 +75,7 @@ def process_job(
         job_dir,
         cancel,
         progress,
+        framing_mode=payload.options.framingMode,
     )
 
     clips = ClipsCallback(

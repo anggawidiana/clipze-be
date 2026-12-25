@@ -15,7 +15,7 @@ from clipze_worker.pipeline.types import (
 JOB_ID = "abcdef123456"
 
 
-def make_payload() -> JobPayload:
+def make_payload(framing_mode: str | None = None) -> JobPayload:
     return JobPayload(
         jobId=JOB_ID,
         inputType="upload",
@@ -24,6 +24,7 @@ def make_payload() -> JobPayload:
             "durationSeconds": 30,
             "language": "id",
             "aspectRatio": "9:16",
+            "framingMode": framing_mode,
         },
     )
 
@@ -81,6 +82,8 @@ def test_process_job_reports_clips_and_complete(
     def fake_analyze(settings, transcript, duration_option, llm, cancel, progress):
         return candidates
 
+    captured_framing_modes: list[str | None] = []
+
     def fake_render(
         settings,
         source,
@@ -89,7 +92,9 @@ def test_process_job_reports_clips_and_complete(
         job_dir,
         cancel,
         progress,
+        framing_mode=None,
     ):
+        captured_framing_modes.append(framing_mode)
         rendered_clip.path.write_bytes(b"clip")
         (job_dir / "thumbnail.jpg").write_bytes(b"thumb")
         return [rendered_clip], "thumbnail.jpg"
@@ -111,6 +116,7 @@ def test_process_job_reports_clips_and_complete(
         cancel_event,
     )
 
+    assert captured_framing_modes == [None]
     assert len(fake_callbacks.clips_updates) == 1
     _, clips = fake_callbacks.clips_updates[0]
     assert clips.clips[0].order == 1
@@ -204,3 +210,75 @@ def test_process_job_falls_back_to_a_job_title(
 
     assert clips.clips[0].title == "Klip 1"
     assert complete.title == f"Klip {JOB_ID}"
+
+
+def test_process_job_forwards_smart_framing_mode(
+    settings, fake_callbacks, cancel_event, monkeypatch
+) -> None:
+    job_dir = ensure_job_dir(settings, JOB_ID)
+    source = job_dir / "source.mp4"
+    source.write_bytes(b"source")
+    candidates = [
+        ClipCandidate(
+            start=0.0,
+            end=10.0,
+            title="Klip",
+            reason=None,
+            score=8,
+        )
+    ]
+    rendered_clip = RenderedClip(
+        order=1,
+        start=0.0,
+        end=10.0,
+        title="Klip",
+        reason=None,
+        score=8,
+        file_name="clip-01.mp4",
+        path=job_dir / "clip-01.mp4",
+    )
+    received: list[str | None] = []
+
+    monkeypatch.setattr(
+        orchestrator,
+        "prepare_source",
+        lambda *args, **kwargs: SourceInfo(
+            path=source,
+            duration_seconds=20.0,
+            width=1920,
+            height=1080,
+            fps=30.0,
+        ),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "transcribe_source",
+        lambda *args, **kwargs: make_transcript(),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "analyze_transcript",
+        lambda *args, **kwargs: candidates,
+    )
+
+    def fake_render(*args, framing_mode=None, **kwargs):
+        received.append(framing_mode)
+        rendered_clip.path.write_bytes(b"clip")
+        (job_dir / "thumbnail.jpg").write_bytes(b"thumb")
+        return [rendered_clip], "thumbnail.jpg"
+
+    monkeypatch.setattr(orchestrator, "render_clips", fake_render)
+
+    components = PipelineComponents(
+        downloader=object(), transcriber=object(), llm=object()
+    )
+
+    orchestrator.process_job(
+        settings,
+        make_payload("smart"),
+        components,
+        fake_callbacks,
+        cancel_event,
+    )
+
+    assert received == ["smart"]

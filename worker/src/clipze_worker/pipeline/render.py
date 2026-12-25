@@ -8,7 +8,9 @@ from ..config import Settings
 from ..errors import Cancelled, JobAborted, RenderError, WorkerError
 from ..paths import remove_partial_outputs
 from ..progress import ProgressReporter
+from .faces import YuNetFaceDetector
 from .media import create_thumbnail, render_clip, verify_rendered_clip
+from .reframe import plan_clip_framing
 from .types import ClipCandidate, RenderedClip, SourceInfo
 
 logger = logging.getLogger(__name__)
@@ -20,6 +22,7 @@ ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
 }
 DEFAULT_ASPECT = "9:16"
 THUMBNAIL_FILE_NAME = "thumbnail.jpg"
+SMART_PLANNING_SHARE = 0.15
 
 
 def render_clips(
@@ -30,6 +33,7 @@ def render_clips(
     job_dir: Path,
     cancel: threading.Event,
     progress: ProgressReporter,
+    framing_mode: str | None = None,
 ) -> tuple[list[RenderedClip], str]:
     if not candidates:
         raise RenderError()
@@ -38,6 +42,10 @@ def render_clips(
     width, height = ASPECT_DIMENSIONS.get(aspect, ASPECT_DIMENSIONS[DEFAULT_ASPECT])
     total = len(candidates)
     rendered: list[RenderedClip] = []
+    detector: YuNetFaceDetector | None = None
+
+    if framing_mode == "smart" and source.width and source.height:
+        detector = YuNetFaceDetector(settings.reframe_face_model_path)
 
     try:
         for index, candidate in enumerate(candidates):
@@ -52,6 +60,27 @@ def render_clips(
             if end <= start:
                 raise RenderError()
 
+            clip_report = _clip_progress(progress, index, total)
+            framing = None
+            render_report = clip_report
+
+            if detector is not None and source.width and source.height:
+                framing = plan_clip_framing(
+                    settings,
+                    source.path,
+                    source.width,
+                    source.height,
+                    start,
+                    end,
+                    (width, height),
+                    detector,
+                    cancel,
+                    _planning_progress(clip_report, SMART_PLANNING_SHARE),
+                )
+
+                if framing is not None:
+                    render_report = _phase_progress(clip_report, SMART_PLANNING_SHARE)
+
             render_clip(
                 settings,
                 source.path,
@@ -61,7 +90,8 @@ def render_clips(
                 width,
                 height,
                 cancel,
-                _clip_progress(progress, index, total),
+                render_report,
+                framing=framing,
             )
             verify_rendered_clip(
                 settings,
@@ -110,5 +140,21 @@ def _clip_progress(progress: ProgressReporter, index: int, total: int):
     def report(fraction: float) -> None:
         bounded = min(1.0, max(0.0, fraction))
         progress.report("render", ((index + bounded) / total) * 0.9)
+
+    return report
+
+
+def _planning_progress(clip_report, planning_share: float):
+    def report(fraction: float) -> None:
+        bounded = min(1.0, max(0.0, fraction))
+        clip_report(bounded * planning_share)
+
+    return report
+
+
+def _phase_progress(clip_report, planning_share: float):
+    def report(fraction: float) -> None:
+        bounded = min(1.0, max(0.0, fraction))
+        clip_report(planning_share + (1.0 - planning_share) * bounded)
 
     return report

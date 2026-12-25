@@ -81,6 +81,22 @@ def test_duration_option_is_limited_to_presets() -> None:
         JobOptions(durationSeconds=45)
 
 
+def test_framing_mode_accepts_pad_and_smart() -> None:
+    assert JobOptions(framingMode="pad").framingMode == "pad"
+    assert JobOptions(framingMode="smart").framingMode == "smart"
+
+
+def test_framing_mode_defaults_to_none_for_backward_compatibility() -> None:
+    assert JobOptions().framingMode is None
+    assert JobOptions(framingMode=None).framingMode is None
+
+
+def test_framing_mode_rejects_unknown_values() -> None:
+    for value in ("blur", "crop", "", "SMART"):
+        with pytest.raises(ValidationError):
+            JobOptions(framingMode=value)
+
+
 def test_clip_file_name_must_be_plain() -> None:
     for value in ("../clip.mp4", "sub/clip.mp4", "sub\\clip.mp4", ".."):
         with pytest.raises(ValidationError):

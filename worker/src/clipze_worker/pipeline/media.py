@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..config import Settings
 from ..errors import (
@@ -17,6 +18,9 @@ from ..errors import (
     RenderError,
 )
 from .types import MediaInfo
+
+if TYPE_CHECKING:
+    from .reframe import ClipFramingPlan
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +265,16 @@ def extract_audio(
         raise ProcessingTimeoutError() from error
 
 
+def _pad_video_filter(width: int, height: int) -> str:
+    """Legacy letterbox filter: whole frame fitted and padded with black."""
+    return (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease"
+        f":force_divisible_by=2,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "setsar=1,format=yuv420p"
+    )
+
+
 def render_clip(
     settings: Settings,
     source: Path,
@@ -271,17 +285,38 @@ def render_clip(
     height: int,
     cancel: threading.Event,
     on_fraction: Callable[[float], None] | None = None,
+    framing: ClipFramingPlan | None = None,
 ) -> None:
     duration = max(0.1, end_seconds - start_seconds)
     progress_file = destination.with_suffix(".progress")
     progress_file.unlink(missing_ok=True)
 
-    video_filter = (
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease"
-        f":force_divisible_by=2,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-        "setsar=1,format=yuv420p"
-    )
+    video_input_args: list[str]
+
+    if framing is None:
+        video_input_args = [
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-sn",
+            "-dn",
+            "-vf",
+            _pad_video_filter(width, height),
+        ]
+    else:
+        from .reframe import build_filter_complex
+
+        video_input_args = [
+            "-filter_complex",
+            build_filter_complex(framing, width, height),
+            "-map",
+            "[vout]",
+            "-map",
+            "0:a:0",
+            "-sn",
+            "-dn",
+        ]
 
     args = [
         settings.ffmpeg_path,
@@ -296,14 +331,7 @@ def render_clip(
         f"{duration:.3f}",
         "-i",
         str(source),
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0",
-        "-sn",
-        "-dn",
-        "-vf",
-        video_filter,
+        *video_input_args,
         "-af",
         "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",
         "-c:v",

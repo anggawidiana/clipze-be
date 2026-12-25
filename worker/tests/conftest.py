@@ -83,6 +83,7 @@ def make_payload(
     duration_seconds: int | None = None,
     language: str | None = None,
     aspect_ratio: str | None = None,
+    framing_mode: str | None = None,
 ) -> JobPayload:
     if input_type == "upload":
         resolved_path = source_path or f"jobs/{job_id}/source.mp4"
@@ -100,6 +101,7 @@ def make_payload(
             "durationSeconds": duration_seconds,
             "language": language,
             "aspectRatio": aspect_ratio,
+            "framingMode": framing_mode,
         },
     )
 

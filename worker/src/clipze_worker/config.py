@@ -44,6 +44,8 @@ class Settings(BaseSettings):
 
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
+    reframe_sample_fps: float = Field(default=2.0, gt=0, le=10)
+    reframe_face_model_path: Path | None = None
 
     callback_timeout_seconds: float = Field(default=10.0, gt=0)
     callback_max_retries: int = Field(default=3, ge=0, le=10)
