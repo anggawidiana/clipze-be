@@ -17,6 +17,7 @@ export interface JobSummaryResponse {
   durationSeconds: number | null;
   language: string | null;
   aspectRatio: string | null;
+  framingMode: Job['framingMode'];
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -52,6 +53,7 @@ export function toJobSummary(
     durationSeconds: job.durationSeconds,
     language: job.language,
     aspectRatio: job.aspectRatio,
+    framingMode: job.framingMode,
     errorMessage: job.errorMessage,
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
@@ -72,6 +74,7 @@ export function toJobDetail(job: Job & { clips: Clip[] }): JobDetailResponse {
     durationSeconds: job.durationSeconds,
     language: job.language,
     aspectRatio: job.aspectRatio,
+    framingMode: job.framingMode,
     errorMessage: job.errorMessage,
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),

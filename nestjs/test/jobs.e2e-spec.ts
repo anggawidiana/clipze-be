@@ -34,6 +34,7 @@ interface JobBody {
   durationSeconds: number | null;
   language: string | null;
   aspectRatio: string | null;
+  framingMode: string;
   thumbnailUrl: string | null;
   clips: unknown[];
 }
@@ -203,11 +204,51 @@ describe('Jobs (e2e)', () => {
         durationSeconds: 30,
         language: 'id',
         aspectRatio: '9:16',
+        framingMode: 'pad',
         clips: [],
       },
     });
     expect(body.data.id).toMatch(JOB_ID_PATTERN);
     expect(JSON.stringify(body)).not.toContain(dataDir);
+  });
+
+  it('stores a smart framingMode and returns it in detail and list', async () => {
+    const job = await createUrlJob({ framingMode: 'smart' });
+
+    expect(job.framingMode).toBe('smart');
+
+    const detail = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+
+    expect((detail.body as { data: JobBody }).data.framingMode).toBe('smart');
+
+    const list = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const item = (list.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+
+    expect(item?.framingMode).toBe('smart');
+  });
+
+  it('rejects an unsupported framingMode', async () => {
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .send({
+        sourceUrl: 'https://example.com/video.mp4',
+        framingMode: 'crop',
+      })
+      .expect(400);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'framingMode harus salah satu dari pad atau smart.',
+      },
+    });
   });
 
   it('accepts a video file upload and stores it in the Job directory', async () => {
@@ -692,7 +733,10 @@ describe('Jobs (e2e)', () => {
     process.env.WORKER_URL = workerUrl;
 
     try {
-      const job = await createUrlJob({ durationSeconds: 30 });
+      const job = await createUrlJob({
+        durationSeconds: 30,
+        framingMode: 'smart',
+      });
       const workerRequest = await waitForWorkerJob(job.id);
 
       expect(JSON.parse(workerRequest.body)).toMatchObject({
@@ -704,6 +748,7 @@ describe('Jobs (e2e)', () => {
           durationSeconds: 30,
           language: null,
           aspectRatio: null,
+          framingMode: 'smart',
         },
       });
 

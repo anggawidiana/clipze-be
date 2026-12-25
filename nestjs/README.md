@@ -109,6 +109,14 @@ Optional processing options:
 | `durationSeconds` | `15`, `30`, `60` |
 | `language` | `auto`, `id`, `en` |
 | `aspectRatio` | `9:16`, `1:1`, `16:9` |
+| `framingMode` | `pad` (default), `smart` |
+
+`framingMode=smart` renders each shot with automatic hybrid framing: a
+static/group crop when all faces fit the full target-ratio crop, a crop that
+follows a single moving subject (no extra zoom), or blur-fill (full frame over a
+blurred copy of the same video) when faces are far apart or none are detected.
+Detection/planning failures fall back to `pad`/blur-fill and never fail the Job.
+Job responses (detail and list) also include `framingMode`.
 
 Retry is a new `POST /api/jobs` request. The failed Job is left unchanged.
 

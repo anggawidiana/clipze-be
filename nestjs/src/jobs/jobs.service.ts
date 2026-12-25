@@ -77,6 +77,7 @@ export class JobsService {
           durationSeconds: dto.durationSeconds ?? null,
           language: dto.language ?? null,
           aspectRatio: dto.aspectRatio ?? null,
+          framingMode: dto.framingMode === 'smart' ? 'smart' : 'pad',
         },
         include: { clips: true },
       });

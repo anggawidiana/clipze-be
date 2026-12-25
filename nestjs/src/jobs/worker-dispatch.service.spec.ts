@@ -25,6 +25,7 @@ function createJob(overrides: Partial<Job> = {}): Job {
     durationSeconds: 30,
     language: 'id',
     aspectRatio: '9:16',
+    framingMode: 'pad',
     errorMessage: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -103,7 +104,9 @@ describe('WorkerDispatchService', () => {
   it('sends the Job payload and waits for the completion callback', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 202 });
     vi.stubGlobal('fetch', fetchMock);
-    const { service, registry, jobs } = createService(createJob());
+    const { service, registry, jobs } = createService(
+      createJob({ framingMode: 'smart' }),
+    );
 
     const dispatchPromise = service.dispatch(JOB_ID);
 
@@ -126,6 +129,7 @@ describe('WorkerDispatchService', () => {
         durationSeconds: 30,
         language: 'id',
         aspectRatio: '9:16',
+        framingMode: 'smart',
       },
     });
 

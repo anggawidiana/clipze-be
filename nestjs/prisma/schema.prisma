@@ -33,6 +33,11 @@ enum JobStage {
   done
 }
 
+enum FramingMode {
+  pad
+  smart
+}
+
 model Job {
   id String @id @db.VarChar(12)
 
@@ -50,6 +55,7 @@ model Job {
   durationSeconds Int?
   language        String?
   aspectRatio     String?
+  framingMode     FramingMode @default(pad)
   errorMessage    String?
 
   createdAt  DateTime  @default(now())

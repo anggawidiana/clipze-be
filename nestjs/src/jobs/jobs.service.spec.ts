@@ -29,6 +29,7 @@ function createJob(overrides: Partial<Job> = {}): Job & { clips: Clip[] } {
     durationSeconds: null,
     language: null,
     aspectRatio: null,
+    framingMode: 'pad',
     errorMessage: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -141,12 +142,31 @@ describe('JobsService', () => {
             inputType: 'url',
             sourceUrl: 'https://example.com/video.mp4',
             sourceFileName: null,
+            framingMode: 'pad',
           }),
         }),
       );
       expect(queue.enqueue).toHaveBeenCalledWith(JOB_ID);
       expect(result.data.id).toBe(JOB_ID);
+      expect(result.data.framingMode).toBe('pad');
       expect(result.data.clips).toEqual([]);
+    });
+
+    it('stores the smart framing mode when requested', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob({ framingMode: 'smart' }));
+
+      const result = await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        framingMode: 'smart',
+      });
+
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ framingMode: 'smart' }),
+        }),
+      );
+      expect(result.data.framingMode).toBe('smart');
     });
 
     it('moves an uploaded file into the job directory', async () => {

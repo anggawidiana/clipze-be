@@ -1,6 +1,11 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsOptional, IsUrl, MaxLength } from 'class-validator';
-import { ASPECT_RATIOS, CLIP_DURATIONS, LANGUAGES } from '../job-options.js';
+import {
+  ASPECT_RATIOS,
+  CLIP_DURATIONS,
+  FRAMING_MODES,
+  LANGUAGES,
+} from '../job-options.js';
 
 export class CreateJobDto {
   @IsOptional()
@@ -37,4 +42,10 @@ export class CreateJobDto {
     message: 'aspectRatio harus salah satu dari 9:16, 1:1, atau 16:9.',
   })
   aspectRatio?: string;
+
+  @IsOptional()
+  @IsIn(FRAMING_MODES, {
+    message: 'framingMode harus salah satu dari pad atau smart.',
+  })
+  framingMode?: string;
 }
