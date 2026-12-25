@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Pembaruan 2 Desember 2026 menyelaraskan dokumentasi dengan implementasi aktual: endpoint klip berbasis `clipId`, ZIP di `/api/jobs/{id}/download`, tanpa `/api/status` publik, tanpa TTL, dan nama unduhan `clip-NN.mp4`. Pembaruan 3 Desember 2026 membatasi output LLM per chunk dan menaikkan timeout analisis agar video berdurasi 60 menit dapat selesai pada CPU. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan. Pembaruan 18 Desember 2026 menambahkan penghapusan Job manual melalui `DELETE /api/jobs/{id}`: metadata Job, Clip, dan direktori Job dihapus permanen, sedangkan Job berstatus `running` ditolak dengan 409.
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Pembaruan 2 Desember 2026 menyelaraskan dokumentasi dengan implementasi aktual: endpoint klip berbasis `clipId`, ZIP di `/api/jobs/{id}/download`, tanpa `/api/status` publik, tanpa TTL, dan nama unduhan `clip-NN.mp4`. Pembaruan 3 Desember 2026 membatasi output LLM per chunk dan menaikkan timeout analisis agar video berdurasi 60 menit dapat selesai pada CPU. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan. Pembaruan 18 Desember 2026 menambahkan penghapusan Job manual melalui `DELETE /api/jobs/{id}`: metadata Job, Clip, dan direktori Job dihapus permanen, sedangkan Job berstatus `running` ditolak dengan 409. Pembaruan 25 Desember 2026 menambahkan opsi framing `framingMode` (`pad`/`smart`) dengan smart reframe hybrid per shot (deteksi wajah YuNet melalui OpenCV, crop/blur-fill otomatis, fallback yang tidak menggagalkan Job).
 
 Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
 
@@ -89,7 +89,7 @@ NestJS menjadi satu-satunya backend yang berkomunikasi dengan frontend. Python W
 
 | Endpoint | Fungsi |
 | --- | --- |
-| `POST /api/jobs` | Membuat Job baru dari file video (`multipart/form-data`) atau URL video (`sourceUrl`) beserta opsi `durationSeconds`, `language`, dan `aspectRatio`. Juga digunakan untuk retry (lihat Alur retry). |
+| `POST /api/jobs` | Membuat Job baru dari file video (`multipart/form-data`) atau URL video (`sourceUrl`) beserta opsi `durationSeconds`, `language`, `aspectRatio`, dan `framingMode` (`pad` atau `smart`; bawaan `pad`). Juga digunakan untuk retry (lihat Alur retry). |
 | `GET /api/jobs` | Mengambil daftar seluruh Job untuk halaman My Projects. |
 | `GET /api/jobs/{id}` | Mengambil status, progress, dan hasil satu Job. Digunakan frontend untuk polling. |
 | `GET /api/jobs/{id}/clips` | Mengambil daftar klip milik satu Job. |
@@ -117,7 +117,7 @@ Endpoint berikut bukan API publik frontend. Semuanya berada di luar prefix `/api
 | `POST /internal/jobs/{id}/fail` | Worker → NestJS | Menandai Job gagal dengan pesan yang aman ditampilkan ke pengguna. |
 | `POST {WORKER_URL}/internal/jobs/{id}/cancel` | NestJS → Worker | Pembatalan best-effort, misalnya saat durasi video melebihi `MAX_VIDEO_MINUTES`. |
 
-Payload dispatch: `{ jobId, inputType, sourcePath, sourceUrl, options: { durationSeconds, language, aspectRatio } }`. `sourcePath` berbentuk `jobs/<job-id>/source.<ext>` dan relatif terhadap `DATA_DIR`; file media tidak dikirim sebagai payload HTTP.
+Payload dispatch: `{ jobId, inputType, sourcePath, sourceUrl, options: { durationSeconds, language, aspectRatio, framingMode } }`. `framingMode` bernilai `pad` atau `smart`; payload lama tanpa field ini diperlakukan sebagai `pad` oleh Worker. `sourcePath` berbentuk `jobs/<job-id>/source.<ext>` dan relatif terhadap `DATA_DIR`; file media tidak dikirim sebagai payload HTTP.
 
 ### Alur pemrosesan
 
@@ -173,12 +173,13 @@ Perilaku implementasi saat ini:
 - `POST /internal/jobs` memvalidasi payload dengan Pydantic, memasukkannya ke antrean, dan langsung membalas `202 {"accepted": true}`. Job diproses pada background thread satu per satu. Dispatch duplikat untuk Job yang masih aktif ditolak dengan `409`.
 - `POST /internal/jobs/{id}/cancel` menandai Job agar berhenti secara best-effort. Proses FFmpeg/yt-dlp yang sedang berjalan dihentikan dan file sementara dibersihkan.
 - Pipeline berjalan berurutan: `prepare` (resolve/unduh sumber, ffprobe), `transcribe` (ekstraksi audio, Whisper dengan word timestamp, tulis `transcript.json`), `analyze` (chunking transkrip, Cloudflare Workers AI, validasi, scoring), lalu `render` (FFmpeg per klip, verifikasi ffprobe, thumbnail).
+- Pada `render` dengan `framingMode=smart`, Worker merencanakan framing per klip sebelum render: scene detection FFmpeg, sampling frame sesuai `REFRAME_SAMPLE_FPS`, deteksi wajah YuNet (model ONNX dibundel; dapat di-override lewat `REFRAME_FACE_MODEL_PATH`), lalu aturan hybrid per shot (crop statis/group bila semua wajah muat di crop penuh, crop mengikuti subjek bila satu subjek bergerak, blur-fill bila wajah berjauhan atau tidak ada wajah, short-circuit full-frame bila rasio sumber ≈ target). Tanpa zoom tambahan. Kegagalan deteksi/analisis jatuh ke `pad`/blur-fill dan tidak menggagalkan Job; `Cancelled` tetap diteruskan. Mode `pad`/payload tanpa `framingMode` memakai filter letterbox lama. Progress tetap pada tahap `render` dan monoton (perencanaan memakai 15% awal slice progress klip).
 - Progress dipetakan ke skala 0–100: `prepare` 0–10, `transcribe` 10–45, `analyze` 45–65, `render` 65–98; callback `complete` menetapkan 100. Update bersifat monoton dan hanya dikirim saat nilai integer berubah.
 - `sourceDurationSeconds` dikirim saat `prepare` selesai dan hanya dipakai NestJS untuk validasi `MAX_VIDEO_MINUTES`.
 - Callback ke NestJS memakai retry eksponensial untuk error jaringan/5xx (bawaan 3 retry setelah percobaan pertama) dan tidak mengulang pada 4xx. Bila NestJS menolak progress/clips, Worker berhenti memproses Job tersebut.
 - Kegagalan yang diharapkan menghasilkan pesan aman berbahasa Indonesia melalui `/fail`; detail internal hanya masuk log.
 
-**Technologies:** Python 3.11+, FastAPI, uvicorn, httpx, pydantic-settings, faster-whisper, Cloudflare Workers AI (via HTTPS API), FFmpeg/ffprobe, yt-dlp.
+**Technologies:** Python 3.11+, FastAPI, uvicorn, httpx, pydantic-settings, faster-whisper, Cloudflare Workers AI (via HTTPS API), FFmpeg/ffprobe, yt-dlp, OpenCV (`opencv-python-headless`) dengan model YuNet ONNX yang dibundel untuk deteksi wajah smart reframe.
 
 **Deployment:** Berjalan sebagai proses/service terpisah dari NestJS. Detail process manager, container, dan target host belum ditentukan dalam PRD.
 
@@ -203,7 +204,7 @@ Perilaku implementasi saat ini:
 **Purpose:** Menyimpan metadata Job dan Clip secara persisten. Database tidak digunakan untuk menyimpan binary video/audio; file media disimpan di local filesystem.
 
 **Key Schemas/Collections:**
-- **Job:** identitas Job (ID 12 karakter heksadesimal), input type, informasi sumber, judul dan thumbnail, status, stage, progress, engine, opsi durasi/bahasa/aspect ratio, pesan error, serta timestamp lifecycle. Job tidak memiliki relasi ke user karena tidak ada akun pengguna.
+- **Job:** identitas Job (ID 12 karakter heksadesimal), input type, informasi sumber, judul dan thumbnail, status, stage, progress, engine, opsi durasi/bahasa/aspect ratio/framing mode (`pad` atau `smart`, bawaan `pad`), pesan error, serta timestamp lifecycle. Job tidak memiliki relasi ke user karena tidak ada akun pengguna.
 - **Clip:** identitas Clip, relasi `jobId`, urutan, judul, alasan, skor, waktu mulai dan akhir, nama file, serta timestamp pembuatan.
 
 Relasi utama: satu Job memiliki nol atau lebih Clip. Setiap Clip terhubung ke tepat satu Job melalui `Clip.jobId`.
@@ -269,9 +270,9 @@ Aturan pemilihan klip yang diterapkan Worker:
 
 ### 5.3. FFmpeg / ffprobe
 
-**Purpose:** Merender klip video ke format H.264/AAC dengan loudnorm serta memeriksa hasil render.
+**Purpose:** Merender klip video ke format H.264/AAC dengan loudnorm serta memeriksa hasil render, termasuk filter letterbox (mode `pad`) dan filter complex smart reframe (crop/blur-fill per shot, mode `smart`).
 
-**Integration Method:** Dipanggil oleh Python Worker sebagai tool/proses lokal.
+**Integration Method:** Dipanggil oleh Python Worker sebagai tool/proses lokal. Mode `smart` juga memanggil scene detection dan ekstraksi frame sampel FFmpeg sebelum render.
 
 ### 5.4. yt-dlp
 
@@ -306,7 +307,7 @@ Callback dari Worker memakai timeout `CALLBACK_TIMEOUT_SECONDS`. Error jaringan 
 
 **Configuration:** Environment variable yang digunakan:
 - NestJS: `MAX_UPLOAD_MB`, `MAX_VIDEO_MINUTES` (bawaan 60), `DATA_DIR`, `WORKER_URL`, `INTERNAL_API_TOKEN`, `WORKER_DISPATCH_TIMEOUT_MS` (bawaan 15000), `WORKER_JOB_TIMEOUT_MS` (bawaan 7200000), `API_PREFIX`, `PORT`, `CORS_ORIGIN`.
-- Python Worker: `WORKER_HOST` (bawaan `127.0.0.1`), `WORKER_PORT` (bawaan `8000`), `DATA_DIR` (bawaan `../data`), `NESTJS_URL` (bawaan `http://localhost:3000`), `INTERNAL_API_TOKEN`, `WHISPER_MODEL` (bawaan `small`), `WHISPER_COMPUTE` (bawaan `int8`), `WHISPER_DEVICE` (bawaan `auto`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL`, `LLM_TIMEOUT_SECONDS` (bawaan 120), `LLM_CHUNK_CHARS` (bawaan 6000), `CLIP_MIN_SCORE` (bawaan 7), `FFMPEG_PATH`, `FFPROBE_PATH`, `CALLBACK_TIMEOUT_SECONDS` (bawaan 10), `CALLBACK_MAX_RETRIES` (bawaan 3), `CALLBACK_BACKOFF_SECONDS` (bawaan 0.5), `LOG_LEVEL` (bawaan `INFO`).
+- Python Worker: `WORKER_HOST` (bawaan `127.0.0.1`), `WORKER_PORT` (bawaan `8000`), `DATA_DIR` (bawaan `../data`), `NESTJS_URL` (bawaan `http://localhost:3000`), `INTERNAL_API_TOKEN`, `WHISPER_MODEL` (bawaan `small`), `WHISPER_COMPUTE` (bawaan `int8`), `WHISPER_DEVICE` (bawaan `auto`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL`, `LLM_TIMEOUT_SECONDS` (bawaan 120), `LLM_CHUNK_CHARS` (bawaan 6000), `CLIP_MIN_SCORE` (bawaan 7), `FFMPEG_PATH`, `FFPROBE_PATH`, `REFRAME_SAMPLE_FPS` (bawaan 2.0; `>0` sampai 10), `REFRAME_FACE_MODEL_PATH` (opsional; bawaan model YuNet yang dibundel), `CALLBACK_TIMEOUT_SECONDS` (bawaan 10), `CALLBACK_MAX_RETRIES` (bawaan 3), `CALLBACK_BACKOFF_SECONDS` (bawaan 0.5), `LOG_LEVEL` (bawaan `INFO`).
 
 `JOB_TTL_HOURS` tidak lagi menjadi bagian konfigurasi MVP karena Job dan hasilnya tidak dihapus otomatis.
 
@@ -334,7 +335,7 @@ PRD belum menetapkan mekanisme keamanan secara lengkap. Hal-hal berikut merupaka
 **Input Validation:**
 - Validasi file dan format input (MIME dan ekstensi di NestJS; konten video diperiksa Worker dengan ffprobe pada stage `prepare`).
 - URL sumber harus menggunakan HTTP/HTTPS.
-- Validasi opsi durasi, bahasa, dan aspect ratio.
+- Validasi opsi durasi, bahasa, aspect ratio, dan framing mode (`pad`/`smart`; nilai lain ditolak 400 dengan pesan berbahasa Indonesia).
 - Batas ukuran upload menggunakan `MAX_UPLOAD_MB`.
 - Batas durasi video menggunakan `MAX_VIDEO_MINUTES`.
 - Request retry melalui `POST /api/jobs` divalidasi dengan aturan yang sama seperti Job baru.
@@ -380,7 +381,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 4. **Retry semantics:** Tetapkan data apa yang dikirim saat retry (khususnya untuk input file upload, karena `source.*` dihapus setelah render selesai), serta apakah Job baru menyimpan referensi ke Job asal.
 5. **Disk growth & manual deletion (diputuskan 18 Desember 2026):** Job dan hasilnya tetap tidak dihapus otomatis, sehingga penggunaan disk bertambah seiring jumlah Job. Pengguna dapat menghapus Job secara manual melalui `DELETE /api/jobs/{id}`. Penghapusan bersifat permanen dan menghapus direktori `data/jobs/<job-id>` terlebih dahulu, lalu baris Job (Clip ikut ter-cascade) di PostgreSQL; bila penghapusan direktori gagal, metadata dipertahankan dan API mengembalikan 500 `JOB_DELETE_FAILED` agar dapat dicoba lagi. Job `queued`, `done`, dan `error` dapat dihapus; Job `running` ditolak dengan 409 `JOB_NOT_DELETABLE` sampai prosesnya selesai.
 6. **LLM failure handling (diputuskan 30 November 2026):** Worker melakukan chunking transkrip, meminta JSON ke Cloudflare Workers AI, lalu memvalidasi setiap item. Bila seluruh respons tidak valid, Job gagal dengan pesan "Analisis AI gagal menghasilkan klip yang valid." Bila tidak ada klip yang mencapai ambang skor, Job gagal dengan pesan yang menyarankan video atau opsi durasi lain. Fallback heuristik tidak digunakan.
-7. **Aspect-ratio conversion (diputuskan 30 November 2026):** Frame sumber diskalakan agar muat lalu di-pad (letterbox) ke kanvas output; tidak ada crop otomatis. Resolusi: `9:16` 1080×1920 (bawaan), `16:9` 1920×1080, `1:1` 1080×1080. Output H.264/AAC, `yuv420p`, `+faststart`, loudness dinormalisasi.
+7. **Aspect-ratio conversion (diputuskan 30 November 2026; disuperseded untuk mode `smart` oleh keputusan #16):** Mode `pad` (default API/DB) tetap menskalakan frame sumber agar muat lalu di-pad (letterbox) ke kanvas output. Resolusi: `9:16` 1080×1920 (bawaan), `16:9` 1920×1080, `1:1` 1080×1080. Output H.264/AAC, `yuv420p`, `+faststart`, loudness dinormalisasi. Untuk mode `smart`, perilaku framing mengikuti keputusan #16.
 8. **Quality threshold calibration:** Ambang awal skor klip adalah 7/10 dan dapat diatur melalui `CLIP_MIN_SCORE`. Nilai final dikalibrasi berdasarkan pengujian pada video nyata.
 9. **Performance calibration:** Kalibrasi batas upload, durasi video, model Whisper, dan target waktu proses berdasarkan perangkat pengguna.
 10. **Persistent queue:** Antrean persisten seperti Redis/BullMQ tetap di luar scope MVP dan hanya perlu dipertimbangkan jika kebutuhan arsitektur berubah.
@@ -389,6 +390,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 13. **Bounded LLM analysis (diputuskan 3 Desember 2026):** Setiap panggilan analisis memakai JSON schema terstruktur, maksimum 2 klip per chunk, judul maksimum 80 karakter, alasan maksimum 200 karakter, dan `num_predict` 768 token. Tujuannya mencegah generasi panjang yang melewati timeout. `OLLAMA_TIMEOUT_SECONDS` menjadi 900 detik dan `WORKER_JOB_TIMEOUT_MS` menjadi 7200000 agar video 60 menit dapat selesai pada CPU tanpa GPU. Timeout Ollama kemudian diganti oleh keputusan #15.
 14. **Transkripsi tetap sequential (diputuskan 3 Desember 2026):** `BatchedInferencePipeline` faster-whisper diuji pada mesin CPU target dan hanya memberi percepatan 1,2–1,4× dengan `beam_size=5`, sambil menggabungkan 102 segmen menjadi 14 segmen kasar yang mempersulit pemetaan `start_id`/`end_id` per chunk. `beam_size=1` lebih cepat (1,7×) tetapi menurunkan akurasi kata, dan `cpu_threads=8` justru lebih lambat daripada nilai bawaan. Karena itu pipeline tetap memakai transkripsi sequential dengan `beam_size=5`; waktu Job dipenuhi melalui timeout yang lebih longgar, bukan melalui penurunan kualitas transkrip.
 15. **LLM backend Cloudflare Workers AI (diputuskan 16 Desember 2026):** Ollama lokal diganti total oleh Cloudflare Workers AI melalui endpoint chat completions yang kompatibel OpenAI. Backend dipilih lewat `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, dan `CLOUDFLARE_MODEL`; `LLM_BACKEND`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, dan `LLM_NUM_CTX` dihapus. JSON schema dikirim lewat `response_format.type = "json_schema"`, batas output tetap 768 token (`max_tokens`), dan timeout per panggilan menjadi `LLM_TIMEOUT_SECONDS` (bawaan 120 detik). Label `engine` pada Job menjadi `Cloudflare <model>`. Kuota gratis Workers AI (10.000 Neuron/hari) bersifat hard cap: bila habis atau kredensial salah, Job gagal dengan pesan "Layanan analisis AI sedang tidak tersedia." dan tidak ada fallback heuristik.
+16. **Smart reframe / framing mode (diputuskan 25 Desember 2026):** Job memiliki `framingMode` bertipe enum `pad`/`smart` dengan default `pad` di API/DB; frontend mengirim nilai eksplisit dengan default form `smart`. Mode `smart` adalah hybrid otomatis per shot, bukan per wajah/frame: (a) semua wajah dalam shot muat di jendela crop penuh berasio target → crop statis/group; (b) satu subjek bergerak (wajahnya muat satu per satu) → crop mengikuti subjek dengan smoothing/dead zone; (c) wajah berjauhan, ada frame dengan wajah yang tidak muat bersama, atau tidak ada wajah → blur-fill (frame utuh di atas latar blur dari video yang sama); (d) rasio sumber ≈ rasio target → full-frame tanpa deteksi. Tidak ada zoom tambahan di luar crop-penuh, tidak ada active-speaker/audio diarization, dan tidak ada kontrol crop/zoom manual. Smart reframe tidak boleh menggagalkan Job: kegagalan deteksi/analisis jatuh ke `pad` atau blur-fill, `Cancelled`/`JobAborted` tetap diteruskan. Detektor wajah memakai `opencv-python-headless` + model YuNet ONNX yang dibundel (lisensi MIT di `models/LICENSE`); `REFRAME_SAMPLE_FPS` (bawaan 2.0) dan `REFRAME_FACE_MODEL_PATH` (opsional) mengatur sampling dan override model. Bila model/OpenCV tidak tersedia, deteksi kosong → blur-fill dan Job tetap berjalan. Payload Worker tanpa `framingMode` diperlakukan sebagai `pad`. Resolusi, codec H.264/AAC, loudnorm, dan `yuv420p` tidak berubah. PRD dinaikkan ke v1.9 (AC-3.2, US-05.5–05.7) dan Non-Goals face tracking direvisi.
 
 ## 10. Project Identification
 
@@ -400,7 +402,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 
 **Primary Contact/Team:** Tidak tercantum dalam PRD.
 
-**Date of Last Update:** 2026-12-18
+**Date of Last Update:** 2026-12-25
 
 ## 11. Glossary / Acronyms
 
@@ -420,6 +422,7 @@ Hal-hal berikut tercatat sebagai open question, risiko, atau kebutuhan lanjutan.
 | Cloudflare Workers AI | Layanan inference LLM berbasis API yang digunakan dalam analisis dan pemilihan momen. |
 | FFmpeg | Tool pemrosesan media yang digunakan untuk merender klip video. |
 | ffprobe | Tool untuk memeriksa informasi teknis file media dan hasil render. |
+| Framing mode | Opsi `framingMode` pada Job: `pad` (letterbox hitam, default API/DB) atau `smart` (smart reframe hybrid otomatis per shot; default form frontend). |
 | yt-dlp | Tool untuk mengunduh video dari URL publik yang didukung. |
 | Prisma | ORM yang digunakan NestJS untuk mengakses PostgreSQL. |
 | `data/jobs/<job-id>` | Direktori local filesystem untuk menyimpan file yang terkait dengan satu Job. |

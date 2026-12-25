@@ -13,7 +13,7 @@ This repository contains the Clipze backend. Read this file before making change
 - Job queue: in-memory queue managed by NestJS; process jobs sequentially for the MVP.
 - File storage: shared local filesystem under `data/jobs/<job-id>`.
 - Worker communication: internal HTTP between NestJS and the Python Worker. Internal endpoints are not public frontend APIs.
-- MVP pipeline integrations: yt-dlp, Whisper, Cloudflare Workers AI (LLM via HTTPS API), FFmpeg/ffprobe.
+- MVP pipeline integrations: yt-dlp, Whisper, Cloudflare Workers AI (LLM via HTTPS API), FFmpeg/ffprobe, OpenCV (YuNet face detection for smart reframe, bundled ONNX model).
 - Do not introduce Redis, BullMQ, object storage, subtitles, a video editor, heuristic AI fallback, or user-configurable clip count into the MVP unless the PRD is explicitly revised.
 
 ## Repository structure and boundaries
@@ -60,7 +60,8 @@ Run NestJS commands from the `nestjs/` directory. These commands are taken from 
 - Processing options and validation must follow the PRD. Do not add a clip-count input.
 - Transcription uses Whisper and includes word-level timestamps.
 - Moment selection uses a Cloudflare Workers AI chat model through its HTTPS API. Do not add heuristic fallback or alternative AI providers as an automatic alternative.
-- Rendering uses FFmpeg/ffprobe and produces H.264/AAC output according to the selected aspect ratio and duration options.
+- Rendering uses FFmpeg/ffprobe and produces H.264/AAC output according to the selected aspect ratio, framing mode, and duration options.
+- Framing mode: `framingMode` is `pad` (legacy letterbox; default API/DB and for Worker payloads missing the field) or `smart` (hybrid automatic smart reframe per shot; default frontend form). Smart reframe must never fail a Job: detection/analysis errors fall back to `pad` or blur-fill while `Cancelled`/`JobAborted` still propagate. Do not add active-speaker/diarization, manual crop/zoom/focus controls, extra zoom beyond the fill crop, or a separate `blur` mode.
 - The MVP does not generate subtitles and does not provide a video editor.
 - The API is the source of truth for Job state. The frontend obtains state from NestJS, including through polling; it must not communicate with the Worker directly.
 - NestJS serves clip preview and download endpoints. Generate stream/download URLs through the API; do not expose filesystem paths to the frontend.
