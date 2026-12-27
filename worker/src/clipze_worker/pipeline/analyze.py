@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import unicodedata
 from bisect import bisect_left
 from dataclasses import dataclass
 from typing import Any
@@ -37,7 +38,20 @@ SNAP_TOLERANCE_SECONDS = 0.75
 # exceed LLM_TIMEOUT_SECONDS and fail the whole Job.
 MAX_CLIPS_PER_CHUNK = 2
 MAX_TITLE_CHARS = 80
+MAX_HOOK_TITLE_CHARS = 64
 MAX_REASON_CHARS = 200
+
+_HOOK_ALLOWED_PUNCTUATION = frozenset(".,!?;:-()/%&+\u2026")
+_HOOK_TRANSLATION = str.maketrans(
+    {
+        "\u201c": "",
+        "\u201d": "",
+        "\u2018": "",
+        "\u2019": "",
+        '"': "",
+        "'": "",
+    }
+)
 
 
 @dataclass
@@ -52,14 +66,46 @@ def duration_range(seconds: int | None) -> tuple[float, float]:
     return DURATION_RANGES.get(seconds, DURATION_RANGES[None])
 
 
-def build_system_prompt(min_duration: float, max_duration: float) -> str:
+def build_system_prompt(
+    min_duration: float,
+    max_duration: float,
+    *,
+    include_hook_title: bool = False,
+) -> str:
+    if include_hook_title:
+        format_line = (
+            'Format: {"clips":[{"start_id":<int>,"end_id":<int>,"title":"...",'
+            '"hook_title":"...","reason":"...","score":<1-10>}]}\n'
+        )
+        hook_rules = (
+            "- hook_title adalah teks hook untuk banner di video, dalam Bahasa "
+            f"Indonesia, maksimal {MAX_HOOK_TITLE_CHARS} karakter (idealnya "
+            "35-60), 1 kalimat, tanpa emoji, hashtag, tanda kutip, atau huruf "
+            "kapital semua.\n"
+            "- hook_title harus langsung menarik perhatian dan membuat penasaran: "
+            "sebut inti momen sejak awal, gunakan salah satu gaya (potongan cerita "
+            '"ketika ...", pertanyaan yang dijawab klip, angka/fakta spesifik, '
+            "atau pernyataan mengejutkan/kontrarian).\n"
+            "- hook_title wajib jujur dan didukung isi klip: jangan mengarang "
+            "fakta, angka, atau janji; jangan membocorkan akhir cerita.\n"
+            '- Hindari pembuka klise: "Di video ini", "Simak sampai habis", '
+            '"Wajib tahu".\n'
+            "- Ikuti register bicara pembicara (santai/formal); jangan memaksakan "
+            "slang.\n"
+        )
+    else:
+        format_line = (
+            'Format: {"clips":[{"start_id":<int>,"end_id":<int>,'
+            '"title":"...","reason":"...","score":<1-10>}]}\n'
+        )
+        hook_rules = ""
+
     return (
         "Anda adalah editor video profesional. Tugas Anda memilih momen "
         "paling menarik dari transkrip video untuk dijadikan klip pendek "
         "yang berpotensi viral.\n"
         "Balas HANYA dengan JSON valid tanpa penjelasan tambahan.\n"
-        'Format: {"clips":[{"start_id":<int>,"end_id":<int>,'
-        '"title":"...","reason":"...","score":<1-10>}]}\n'
+        f"{format_line}"
         "Aturan:\n"
         f"- Pilih paling banyak {MAX_CLIPS_PER_CHUNK} klip terbaik dari "
         "potongan transkrip ini.\n"
@@ -74,6 +120,7 @@ def build_system_prompt(min_duration: float, max_duration: float) -> str:
         "- Pilih momen yang utuh secara makna, punya pembuka dan penutup "
         "yang jelas, dan menarik untuk penonton baru.\n"
         f"- title dalam Bahasa Indonesia, maksimal {MAX_TITLE_CHARS} karakter.\n"
+        f"{hook_rules}"
         f"- reason dalam Bahasa Indonesia, maksimal {MAX_REASON_CHARS} "
         "karakter, jelaskan kenapa momen ini menarik.\n"
         "- score berupa bilangan bulat 1-10. Nilai apa adanya, jangan "
@@ -83,13 +130,38 @@ def build_system_prompt(min_duration: float, max_duration: float) -> str:
     )
 
 
-def build_clip_response_schema() -> dict[str, Any]:
+def build_clip_response_schema(*, include_hook_title: bool = False) -> dict[str, Any]:
     """JSON schema for Cloudflare Workers AI structured output.
 
     Constraining the schema keeps the generated JSON small and valid, which
     matters because a single chunk request must finish within the configured
     LLM timeout.
     """
+
+    item_properties: dict[str, Any] = {
+        "start_id": {"type": "integer"},
+        "end_id": {"type": "integer"},
+        "title": {"type": "string", "maxLength": MAX_TITLE_CHARS},
+    }
+    required = ["start_id", "end_id", "title"]
+
+    if include_hook_title:
+        item_properties["hook_title"] = {
+            "type": "string",
+            "maxLength": MAX_HOOK_TITLE_CHARS,
+        }
+        required.append("hook_title")
+
+    item_properties["reason"] = {
+        "type": "string",
+        "maxLength": MAX_REASON_CHARS,
+    }
+    item_properties["score"] = {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+    }
+    required.extend(["reason", "score"])
 
     return {
         "type": "object",
@@ -99,27 +171,8 @@ def build_clip_response_schema() -> dict[str, Any]:
                 "maxItems": MAX_CLIPS_PER_CHUNK,
                 "items": {
                     "type": "object",
-                    "properties": {
-                        "start_id": {"type": "integer"},
-                        "end_id": {"type": "integer"},
-                        "title": {"type": "string", "maxLength": MAX_TITLE_CHARS},
-                        "reason": {
-                            "type": "string",
-                            "maxLength": MAX_REASON_CHARS,
-                        },
-                        "score": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 10,
-                        },
-                    },
-                    "required": [
-                        "start_id",
-                        "end_id",
-                        "title",
-                        "reason",
-                        "score",
-                    ],
+                    "properties": item_properties,
+                    "required": required,
                 },
             }
         },
@@ -175,6 +228,8 @@ def analyze_transcript(
     llm: LlmClient,
     cancel: threading.Event,
     progress: ProgressReporter,
+    *,
+    include_hook_title: bool = False,
 ) -> list[ClipCandidate]:
     progress.report("analyze", 0.0)
 
@@ -183,8 +238,12 @@ def analyze_transcript(
 
     min_duration, max_duration = duration_range(duration_option)
     chunks = build_transcript_chunks(transcript.segments, settings.llm_chunk_chars)
-    system_prompt = build_system_prompt(min_duration, max_duration)
-    response_schema = build_clip_response_schema()
+    system_prompt = build_system_prompt(
+        min_duration,
+        max_duration,
+        include_hook_title=include_hook_title,
+    )
+    response_schema = build_clip_response_schema(include_hook_title=include_hook_title)
     word_starts = tuple(word.start for word in transcript.words)
     word_ends = tuple(word.end for word in transcript.words)
 
@@ -238,6 +297,7 @@ def analyze_transcript(
                 transcript.duration,
                 min_duration,
                 max_duration,
+                include_hook_title=include_hook_title,
             )
 
             if candidate is None:
@@ -277,6 +337,8 @@ def _candidate_from_item(
     source_duration: float,
     min_duration: float,
     max_duration: float,
+    *,
+    include_hook_title: bool = False,
 ) -> ClipCandidate | None:
     if not isinstance(item, dict):
         return None
@@ -314,6 +376,9 @@ def _candidate_from_item(
     start, end = fitted
     title = _coerce_text(item.get("title"), MAX_TITLE_CHARS) or ""
     reason = _coerce_text(item.get("reason"), MAX_REASON_CHARS)
+    hook_title = (
+        _coerce_hook_title(item.get("hook_title")) if include_hook_title else None
+    )
 
     return ClipCandidate(
         start=start,
@@ -321,6 +386,7 @@ def _candidate_from_item(
         title=title,
         reason=reason,
         score=score,
+        hook_title=hook_title,
     )
 
 
@@ -473,3 +539,32 @@ def _coerce_text(value: object, max_length: int) -> str | None:
         return None
 
     return text[:max_length]
+
+
+def _coerce_hook_title(
+    value: object, max_length: int = MAX_HOOK_TITLE_CHARS
+) -> str | None:
+    if not isinstance(value, str):
+        return None
+
+    text = " ".join(value.split()).strip()
+    text = text.translate(_HOOK_TRANSLATION)
+
+    cleaned: list[str] = []
+
+    for character in text:
+        if character.isspace():
+            cleaned.append(" ")
+            continue
+
+        category = unicodedata.category(character)
+
+        if category[0] in {"L", "N", "M"} or character in _HOOK_ALLOWED_PUNCTUATION:
+            cleaned.append(character)
+
+    text = " ".join("".join(cleaned).split()).strip(" -")
+
+    if not any(character.isalnum() for character in text):
+        return None
+
+    return text[:max_length].rstrip() or None

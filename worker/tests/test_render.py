@@ -3,6 +3,8 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import pytest
+
 from clipze_worker.pipeline import render
 from clipze_worker.pipeline.reframe import (
     CropKeyframe,
@@ -293,3 +295,246 @@ def test_render_clips_smart_without_source_dimensions_uses_pad(
     )
 
     assert captured["framing"] is None
+
+
+def test_render_clips_title_card_creates_overlay_and_cleans_it_up(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.title_card import TitleCardOverlay
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    candidate = ClipCandidate(
+        start=1.0,
+        end=4.0,
+        title="Judul cadangan",
+        reason=None,
+        score=8,
+        hook_title="Hook keren",
+    )
+    banner_texts: list[str] = []
+    banner_paths: list[Path] = []
+    render_calls: list[tuple[bool, int | None]] = []
+
+    def fake_banner(text, width, height, destination):
+        banner_texts.append(text)
+        assert (width, height) == (1080, 1920)
+        destination.write_bytes(b"banner-png")
+        banner_paths.append(destination)
+        return TitleCardOverlay(path=destination, y=230)
+
+    def fake_render_clip(
+        settings,
+        source,
+        destination,
+        start,
+        end,
+        width,
+        height,
+        cancel,
+        on_fraction=None,
+        framing=None,
+        overlay_image=None,
+        overlay_y=None,
+    ):
+        render_calls.append(
+            (overlay_image is not None and overlay_image.exists(), overlay_y)
+        )
+        destination.write_bytes(b"clip")
+        if on_fraction:
+            on_fraction(1.0)
+
+    monkeypatch.setattr(render, "render_title_card_png", fake_banner)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    rendered, _ = render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        clip_template="title_card",
+    )
+
+    assert rendered[0].file_name == "clip-01.mp4"
+    assert banner_texts == ["Hook keren"]
+    assert render_calls == [(True, 230)]
+    assert banner_paths and not banner_paths[0].exists()
+    assert list(job_dir.glob(".banner-*")) == []
+
+
+def test_render_clips_title_card_falls_back_to_title_for_missing_hook(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.title_card import TitleCardOverlay
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    candidate = ClipCandidate(
+        start=1.0,
+        end=4.0,
+        title="Judul cadangan",
+        reason=None,
+        score=8,
+        hook_title=None,
+    )
+    banner_texts: list[str] = []
+
+    def fake_banner(text, width, height, destination):
+        banner_texts.append(text)
+        destination.write_bytes(b"banner-png")
+        return TitleCardOverlay(path=destination, y=130)
+
+    def fake_render_clip(*args, on_fraction=None, **kwargs):
+        args[2].write_bytes(b"clip")
+        if on_fraction:
+            on_fraction(1.0)
+
+    monkeypatch.setattr(render, "render_title_card_png", fake_banner)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        clip_template="title_card",
+    )
+
+    assert banner_texts == ["Judul cadangan"]
+
+
+def test_render_clips_without_template_does_not_create_overlay(
+    settings, tmp_path, monkeypatch
+) -> None:
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    candidate = ClipCandidate(
+        start=1.0,
+        end=4.0,
+        title="Judul",
+        reason=None,
+        score=8,
+        hook_title="Hook tidak dipakai",
+    )
+    calls: list[dict[str, object]] = []
+
+    def fake_banner(*args, **kwargs):
+        raise AssertionError("banner tidak boleh dibuat tanpa template")
+
+    def fake_render_clip(*args, on_fraction=None, **kwargs):
+        calls.append(kwargs)
+        args[2].write_bytes(b"clip")
+        if on_fraction:
+            on_fraction(1.0)
+
+    monkeypatch.setattr(render, "render_title_card_png", fake_banner)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        clip_template="none",
+    )
+
+    assert calls
+    assert "overlay_image" not in calls[0]
+    assert list(job_dir.glob(".banner-*")) == []
+
+
+def test_render_clips_title_card_cleans_banner_when_render_fails(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.errors import RenderError
+    from clipze_worker.pipeline.title_card import TitleCardOverlay
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    banner_paths: list[Path] = []
+
+    def fake_banner(text, width, height, destination):
+        destination.write_bytes(b"banner-png")
+        banner_paths.append(destination)
+        return TitleCardOverlay(path=destination, y=230)
+
+    def failing_render_clip(*args, **kwargs):
+        raise RenderError()
+
+    monkeypatch.setattr(render, "render_title_card_png", fake_banner)
+    monkeypatch.setattr(render, "render_clip", failing_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    with pytest.raises(RenderError):
+        render.render_clips(
+            settings,
+            make_source(source_path),
+            [make_candidate()],
+            "9:16",
+            job_dir,
+            threading.Event(),
+            StubProgress(),
+            clip_template="title_card",
+        )
+
+    assert banner_paths and not banner_paths[0].exists()
+    assert list(job_dir.glob(".banner-*")) == []
+
+
+def test_render_clips_title_card_banner_error_becomes_render_error(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.errors import RenderError
+    from clipze_worker.pipeline.title_card import TitleCardError
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+
+    def failing_banner(text, width, height, destination):
+        destination.write_bytes(b"partial")
+        raise TitleCardError("font hilang")
+
+    monkeypatch.setattr(render, "render_title_card_png", failing_banner)
+    monkeypatch.setattr(render, "render_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    with pytest.raises(RenderError):
+        render.render_clips(
+            settings,
+            make_source(source_path),
+            [make_candidate()],
+            "9:16",
+            job_dir,
+            threading.Event(),
+            StubProgress(),
+            clip_template="title_card",
+        )
+
+    assert list(job_dir.glob(".banner-*")) == []

@@ -59,6 +59,7 @@ def process_job(
         cancel,
         progress,
     )
+    clip_template = payload.options.clipTemplate or "none"
     candidates = analyze_transcript(
         settings,
         transcript,
@@ -66,6 +67,7 @@ def process_job(
         components.llm,
         cancel,
         progress,
+        include_hook_title=clip_template == "title_card",
     )
     rendered, thumbnail_name = render_clips(
         settings,
@@ -76,6 +78,7 @@ def process_job(
         cancel,
         progress,
         framing_mode=payload.options.framingMode,
+        clip_template=clip_template,
     )
 
     clips = ClipsCallback(

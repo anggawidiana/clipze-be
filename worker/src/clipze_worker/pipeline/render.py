@@ -11,6 +11,11 @@ from ..progress import ProgressReporter
 from .faces import YuNetFaceDetector
 from .media import create_thumbnail, render_clip, verify_rendered_clip
 from .reframe import plan_clip_framing
+from .title_card import (
+    TitleCardError,
+    render_title_card_png,
+    resolve_title_card_text,
+)
 from .types import ClipCandidate, RenderedClip, SourceInfo
 
 logger = logging.getLogger(__name__)
@@ -34,10 +39,12 @@ def render_clips(
     cancel: threading.Event,
     progress: ProgressReporter,
     framing_mode: str | None = None,
+    clip_template: str | None = None,
 ) -> tuple[list[RenderedClip], str]:
     if not candidates:
         raise RenderError()
 
+    template = clip_template or "none"
     aspect = aspect_ratio or DEFAULT_ASPECT
     width, height = ASPECT_DIMENSIONS.get(aspect, ASPECT_DIMENSIONS[DEFAULT_ASPECT])
     total = len(candidates)
@@ -81,18 +88,60 @@ def render_clips(
                 if framing is not None:
                     render_report = _phase_progress(clip_report, SMART_PLANNING_SHARE)
 
-            render_clip(
-                settings,
-                source.path,
-                destination,
-                start,
-                end,
-                width,
-                height,
-                cancel,
-                render_report,
-                framing=framing,
+            banner_path = (
+                job_dir / f".banner-{index + 1:02d}.png"
+                if template == "title_card"
+                else None
             )
+
+            try:
+                if banner_path is not None:
+                    text = resolve_title_card_text(
+                        candidate.hook_title, candidate.title, index + 1
+                    )
+
+                    try:
+                        overlay = render_title_card_png(
+                            text, width, height, banner_path
+                        )
+                    except TitleCardError as error:
+                        logger.warning(
+                            "Gagal membuat title card untuk klip %d: %s",
+                            index + 1,
+                            error,
+                        )
+                        raise RenderError() from error
+
+                    render_clip(
+                        settings,
+                        source.path,
+                        destination,
+                        start,
+                        end,
+                        width,
+                        height,
+                        cancel,
+                        render_report,
+                        framing=framing,
+                        overlay_image=overlay.path,
+                        overlay_y=overlay.y,
+                    )
+                else:
+                    render_clip(
+                        settings,
+                        source.path,
+                        destination,
+                        start,
+                        end,
+                        width,
+                        height,
+                        cancel,
+                        render_report,
+                        framing=framing,
+                    )
+            finally:
+                if banner_path is not None:
+                    banner_path.unlink(missing_ok=True)
             verify_rendered_clip(
                 settings,
                 destination,

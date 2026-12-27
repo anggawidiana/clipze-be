@@ -76,6 +76,7 @@ class ClipCandidate:
     title: str
     reason: str | None
     score: int
+    hook_title: str | None = None
 
     @property
     def duration(self) -> float:

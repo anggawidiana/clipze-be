@@ -21,6 +21,8 @@ dependencies = [
   # Face detection for smart reframe (YuNet via FaceDetectorYN). The headless
   # package avoids GUI/system libraries on servers.
   "opencv-python-headless>=4.10,<5",
+  # Title card banner text layout and transparent PNG generation.
+  "pillow>=10,<13",
 ]
 
 [project.optional-dependencies]
@@ -36,7 +38,13 @@ clipze-worker = "clipze_worker.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-clipze_worker = ["models/*.onnx", "models/LICENSE", "models/README.md"]
+clipze_worker = [
+  "models/*.onnx",
+  "models/LICENSE",
+  "models/README.md",
+  "assets/fonts/*.ttf",
+  "assets/fonts/OFL.txt",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

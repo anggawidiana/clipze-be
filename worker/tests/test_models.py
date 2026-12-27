@@ -97,6 +97,22 @@ def test_framing_mode_rejects_unknown_values() -> None:
             JobOptions(framingMode=value)
 
 
+def test_clip_template_accepts_none_and_title_card() -> None:
+    assert JobOptions(clipTemplate="none").clipTemplate == "none"
+    assert JobOptions(clipTemplate="title_card").clipTemplate == "title_card"
+
+
+def test_clip_template_defaults_to_none_for_backward_compatibility() -> None:
+    assert JobOptions().clipTemplate is None
+    assert JobOptions(clipTemplate=None).clipTemplate is None
+
+
+def test_clip_template_rejects_unknown_values() -> None:
+    for value in ("hook", "title-card", "", "TITLE_CARD"):
+        with pytest.raises(ValidationError):
+            JobOptions(clipTemplate=value)
+
+
 def test_clip_file_name_must_be_plain() -> None:
     for value in ("../clip.mp4", "sub/clip.mp4", "sub\\clip.mp4", ".."):
         with pytest.raises(ValidationError):

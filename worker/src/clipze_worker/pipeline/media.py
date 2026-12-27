@@ -286,14 +286,17 @@ def render_clip(
     cancel: threading.Event,
     on_fraction: Callable[[float], None] | None = None,
     framing: ClipFramingPlan | None = None,
+    overlay_image: Path | None = None,
+    overlay_y: int = 0,
 ) -> None:
     duration = max(0.1, end_seconds - start_seconds)
     progress_file = destination.with_suffix(".progress")
     progress_file.unlink(missing_ok=True)
-
+    overlay_input_args = ["-i", str(overlay_image)] if overlay_image is not None else []
+    overlay_offset = max(0, int(overlay_y))
     video_input_args: list[str]
 
-    if framing is None:
+    if framing is None and overlay_image is None:
         video_input_args = [
             "-map",
             "0:v:0",
@@ -304,14 +307,40 @@ def render_clip(
             "-vf",
             _pad_video_filter(width, height),
         ]
+    elif framing is None:
+        graph = (
+            f"[0:v]{_pad_video_filter(width, height)}[vbase];"
+            "[1:v]format=rgba[vov];"
+            f"[vbase][vov]overlay=0:{overlay_offset}[vout]"
+        )
+        video_input_args = [
+            "-filter_complex",
+            graph,
+            "-map",
+            "[vout]",
+            "-map",
+            "0:a:0",
+            "-sn",
+            "-dn",
+        ]
     else:
         from .reframe import build_filter_complex
 
+        graph = build_filter_complex(framing, width, height)
+        output_label = "[vout]"
+
+        if overlay_image is not None:
+            graph = (
+                f"{graph};[1:v]format=rgba[vov];"
+                f"[vout][vov]overlay=0:{overlay_offset}[vout_final]"
+            )
+            output_label = "[vout_final]"
+
         video_input_args = [
             "-filter_complex",
-            build_filter_complex(framing, width, height),
+            graph,
             "-map",
-            "[vout]",
+            output_label,
             "-map",
             "0:a:0",
             "-sn",
@@ -331,6 +360,7 @@ def render_clip(
         f"{duration:.3f}",
         "-i",
         str(source),
+        *overlay_input_args,
         *video_input_args,
         "-af",
         "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",

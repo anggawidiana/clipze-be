@@ -15,7 +15,9 @@ from clipze_worker.pipeline.types import (
 JOB_ID = "abcdef123456"
 
 
-def make_payload(framing_mode: str | None = None) -> JobPayload:
+def make_payload(
+    framing_mode: str | None = None, clip_template: str | None = None
+) -> JobPayload:
     return JobPayload(
         jobId=JOB_ID,
         inputType="upload",
@@ -25,6 +27,7 @@ def make_payload(framing_mode: str | None = None) -> JobPayload:
             "language": "id",
             "aspectRatio": "9:16",
             "framingMode": framing_mode,
+            "clipTemplate": clip_template,
         },
     )
 
@@ -79,10 +82,22 @@ def test_process_job_reports_clips_and_complete(
         (job_dir / "transcript.json").write_text("{}", encoding="utf-8")
         return make_transcript()
 
-    def fake_analyze(settings, transcript, duration_option, llm, cancel, progress):
-        return candidates
-
     captured_framing_modes: list[str | None] = []
+    captured_clip_templates: list[str | None] = []
+    captured_hook_flags: list[bool] = []
+
+    def fake_analyze(
+        settings,
+        transcript,
+        duration_option,
+        llm,
+        cancel,
+        progress,
+        *,
+        include_hook_title=False,
+    ):
+        captured_hook_flags.append(include_hook_title)
+        return candidates
 
     def fake_render(
         settings,
@@ -93,8 +108,10 @@ def test_process_job_reports_clips_and_complete(
         cancel,
         progress,
         framing_mode=None,
+        clip_template=None,
     ):
         captured_framing_modes.append(framing_mode)
+        captured_clip_templates.append(clip_template)
         rendered_clip.path.write_bytes(b"clip")
         (job_dir / "thumbnail.jpg").write_bytes(b"thumb")
         return [rendered_clip], "thumbnail.jpg"
@@ -117,6 +134,8 @@ def test_process_job_reports_clips_and_complete(
     )
 
     assert captured_framing_modes == [None]
+    assert captured_clip_templates == ["none"]
+    assert captured_hook_flags == [False]
     assert len(fake_callbacks.clips_updates) == 1
     _, clips = fake_callbacks.clips_updates[0]
     assert clips.clips[0].order == 1
@@ -282,3 +301,78 @@ def test_process_job_forwards_smart_framing_mode(
     )
 
     assert received == ["smart"]
+
+
+def test_process_job_forwards_title_card_clip_template(
+    settings, fake_callbacks, cancel_event, monkeypatch
+) -> None:
+    job_dir = ensure_job_dir(settings, JOB_ID)
+    source = job_dir / "source.mp4"
+    source.write_bytes(b"source")
+    candidates = [
+        ClipCandidate(
+            start=0.0,
+            end=10.0,
+            title="Klip",
+            reason=None,
+            score=8,
+            hook_title="Hook menarik",
+        )
+    ]
+    rendered_clip = RenderedClip(
+        order=1,
+        start=0.0,
+        end=10.0,
+        title="Klip",
+        reason=None,
+        score=8,
+        file_name="clip-01.mp4",
+        path=job_dir / "clip-01.mp4",
+    )
+    captured_hook_flags: list[bool] = []
+    captured_templates: list[str | None] = []
+
+    monkeypatch.setattr(
+        orchestrator,
+        "prepare_source",
+        lambda *args, **kwargs: SourceInfo(
+            path=source,
+            duration_seconds=20.0,
+            width=1920,
+            height=1080,
+            fps=30.0,
+        ),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "transcribe_source",
+        lambda *args, **kwargs: make_transcript(),
+    )
+
+    def fake_analyze(*args, include_hook_title=False, **kwargs):
+        captured_hook_flags.append(include_hook_title)
+        return candidates
+
+    def fake_render(*args, framing_mode=None, clip_template=None, **kwargs):
+        captured_templates.append(clip_template)
+        rendered_clip.path.write_bytes(b"clip")
+        (job_dir / "thumbnail.jpg").write_bytes(b"thumb")
+        return [rendered_clip], "thumbnail.jpg"
+
+    monkeypatch.setattr(orchestrator, "analyze_transcript", fake_analyze)
+    monkeypatch.setattr(orchestrator, "render_clips", fake_render)
+
+    components = PipelineComponents(
+        downloader=object(), transcriber=object(), llm=object()
+    )
+
+    orchestrator.process_job(
+        settings,
+        make_payload("smart", "title_card"),
+        components,
+        fake_callbacks,
+        cancel_event,
+    )
+
+    assert captured_hook_flags == [True]
+    assert captured_templates == ["title_card"]

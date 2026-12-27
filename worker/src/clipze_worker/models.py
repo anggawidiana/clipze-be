@@ -23,6 +23,7 @@ class JobOptions(BaseModel):
     language: Literal["auto", "id", "en"] | None = None
     aspectRatio: Literal["9:16", "1:1", "16:9"] | None = None
     framingMode: Literal["pad", "smart"] | None = None
+    clipTemplate: Literal["none", "title_card"] | None = None
 
 
 class JobPayload(BaseModel):

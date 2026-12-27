@@ -12,10 +12,12 @@ from clipze_worker.errors import (
 )
 from clipze_worker.pipeline.analyze import (
     MAX_CLIPS_PER_CHUNK,
+    MAX_HOOK_TITLE_CHARS,
     MAX_REASON_CHARS,
     MAX_TITLE_CHARS,
     analyze_transcript,
     build_clip_response_schema,
+    build_system_prompt,
     build_transcript_chunks,
     duration_range,
 )
@@ -553,3 +555,170 @@ def test_long_reason_is_truncated(settings, fake_callbacks, cancel_event) -> Non
     )
 
     assert len(result[0].reason) == MAX_REASON_CHARS
+
+
+def test_hook_rules_are_only_included_when_requested() -> None:
+    default_prompt = build_system_prompt(30.0, 60.0)
+    default_schema = build_clip_response_schema()
+    hook_prompt = build_system_prompt(30.0, 60.0, include_hook_title=True)
+    hook_schema = build_clip_response_schema(include_hook_title=True)
+
+    assert "hook_title" not in default_prompt
+    default_properties = default_schema["properties"]["clips"]["items"]["properties"]
+    assert "hook_title" not in default_properties
+    assert (
+        "hook_title" not in default_schema["properties"]["clips"]["items"]["required"]
+    )
+    assert build_system_prompt(30.0, 60.0, include_hook_title=False) == default_prompt
+
+    assert "hook_title" in hook_prompt
+    assert "Bahasa Indonesia" in hook_prompt
+    assert f"maksimal {MAX_HOOK_TITLE_CHARS} karakter" in hook_prompt
+    assert "jangan mengarang" in hook_prompt
+    assert '"hook_title"' in hook_prompt
+
+    item = hook_schema["properties"]["clips"]["items"]
+    assert item["properties"]["hook_title"] == {
+        "type": "string",
+        "maxLength": MAX_HOOK_TITLE_CHARS,
+    }
+    assert "hook_title" in item["required"]
+
+
+def test_hook_title_is_parsed_and_sanitized(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    {
+                        "start_id": 0,
+                        "end_id": 3,
+                        "title": "Momen hebat",
+                        "hook_title": '  "Kenapa   ini terjadi?" \U0001f631 #viral  ',
+                        "reason": "Alasan",
+                        "score": 9,
+                    }
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+        include_hook_title=True,
+    )
+
+    assert result[0].title == "Momen hebat"
+    assert result[0].hook_title == "Kenapa ini terjadi? viral"
+    assert llm.schemas[0] == build_clip_response_schema(include_hook_title=True)
+    assert "hook_title" in llm.calls[0][0]
+
+
+def test_hook_title_is_truncated_to_the_character_limit(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    {
+                        "start_id": 0,
+                        "end_id": 3,
+                        "title": "Momen",
+                        "hook_title": "A" * 100,
+                        "reason": "Alasan",
+                        "score": 9,
+                    }
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+        include_hook_title=True,
+    )
+
+    assert result[0].hook_title == "A" * MAX_HOOK_TITLE_CHARS
+
+
+@pytest.mark.parametrize("hook_title", [None, 123, ["x"], "   ", "\U0001f631 #"])
+def test_invalid_hook_title_keeps_the_clip(
+    settings, fake_callbacks, cancel_event, hook_title
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    clip = {
+        "start_id": 0,
+        "end_id": 3,
+        "title": "Momen",
+        "reason": "Alasan",
+        "score": 9,
+    }
+
+    if hook_title is not None:
+        clip["hook_title"] = hook_title
+
+    llm = FakeLlm([{"clips": [clip]}])
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+        include_hook_title=True,
+    )
+
+    assert len(result) == 1
+    assert result[0].title == "Momen"
+    assert result[0].hook_title is None
+
+
+def test_hook_title_is_ignored_when_template_is_not_active(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    {
+                        "start_id": 0,
+                        "end_id": 3,
+                        "title": "Momen",
+                        "hook_title": "Hook yang tidak diminta",
+                        "reason": "Alasan",
+                        "score": 9,
+                    }
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert result[0].hook_title is None
+    assert "hook_title" not in llm.calls[0][0]
+    assert llm.schemas[0] == build_clip_response_schema()

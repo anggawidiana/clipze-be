@@ -223,7 +223,7 @@ class CloudflareClient:
 
     # Hard ceiling for one chunk response. The schema already limits the
     # number of clips and field lengths; this keeps a single request bounded.
-    MAX_RESPONSE_TOKENS = 768
+    MAX_RESPONSE_TOKENS = 1024
 
     def __init__(
         self,
