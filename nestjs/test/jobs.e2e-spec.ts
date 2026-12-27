@@ -35,6 +35,7 @@ interface JobBody {
   language: string | null;
   aspectRatio: string | null;
   framingMode: string;
+  clipTemplate: string;
   thumbnailUrl: string | null;
   clips: unknown[];
 }
@@ -205,6 +206,7 @@ describe('Jobs (e2e)', () => {
         language: 'id',
         aspectRatio: '9:16',
         framingMode: 'pad',
+        clipTemplate: 'none',
         clips: [],
       },
     });
@@ -247,6 +249,47 @@ describe('Jobs (e2e)', () => {
       error: {
         code: 'VALIDATION_ERROR',
         message: 'framingMode harus salah satu dari pad atau smart.',
+      },
+    });
+  });
+
+  it('stores a title_card clipTemplate and returns it in detail and list', async () => {
+    const job = await createUrlJob({ clipTemplate: 'title_card' });
+
+    expect(job.clipTemplate).toBe('title_card');
+
+    const detail = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+
+    expect((detail.body as { data: JobBody }).data.clipTemplate).toBe(
+      'title_card',
+    );
+
+    const list = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const item = (list.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+
+    expect(item?.clipTemplate).toBe('title_card');
+  });
+
+  it('rejects an unsupported clipTemplate', async () => {
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .send({
+        sourceUrl: 'https://example.com/video.mp4',
+        clipTemplate: 'foo',
+      })
+      .expect(400);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'clipTemplate harus salah satu dari none atau title_card.',
       },
     });
   });
@@ -736,6 +779,7 @@ describe('Jobs (e2e)', () => {
       const job = await createUrlJob({
         durationSeconds: 30,
         framingMode: 'smart',
+        clipTemplate: 'title_card',
       });
       const workerRequest = await waitForWorkerJob(job.id);
 
@@ -749,6 +793,7 @@ describe('Jobs (e2e)', () => {
           language: null,
           aspectRatio: null,
           framingMode: 'smart',
+          clipTemplate: 'title_card',
         },
       });
 

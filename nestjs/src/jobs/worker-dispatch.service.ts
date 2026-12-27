@@ -31,6 +31,7 @@ export interface WorkerJobPayload {
     language: string | null;
     aspectRatio: string | null;
     framingMode: Job['framingMode'];
+    clipTemplate: Job['clipTemplate'];
   };
 }
 
@@ -146,6 +147,7 @@ export class WorkerDispatchService {
         language: job.language,
         aspectRatio: job.aspectRatio,
         framingMode: job.framingMode,
+        clipTemplate: job.clipTemplate,
       },
     };
   }

@@ -30,6 +30,7 @@ function createJob(overrides: Partial<Job> = {}): Job & { clips: Clip[] } {
     language: null,
     aspectRatio: null,
     framingMode: 'pad',
+    clipTemplate: 'none',
     errorMessage: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -143,13 +144,34 @@ describe('JobsService', () => {
             sourceUrl: 'https://example.com/video.mp4',
             sourceFileName: null,
             framingMode: 'pad',
+            clipTemplate: 'none',
           }),
         }),
       );
       expect(queue.enqueue).toHaveBeenCalledWith(JOB_ID);
       expect(result.data.id).toBe(JOB_ID);
       expect(result.data.framingMode).toBe('pad');
+      expect(result.data.clipTemplate).toBe('none');
       expect(result.data.clips).toEqual([]);
+    });
+
+    it('stores the title_card clip template when requested', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(
+        createJob({ clipTemplate: 'title_card' }),
+      );
+
+      const result = await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        clipTemplate: 'title_card',
+      });
+
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ clipTemplate: 'title_card' }),
+        }),
+      );
+      expect(result.data.clipTemplate).toBe('title_card');
     });
 
     it('stores the smart framing mode when requested', async () => {

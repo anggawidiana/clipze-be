@@ -3,6 +3,7 @@ import { IsIn, IsOptional, IsUrl, MaxLength } from 'class-validator';
 import {
   ASPECT_RATIOS,
   CLIP_DURATIONS,
+  CLIP_TEMPLATES,
   FRAMING_MODES,
   LANGUAGES,
 } from '../job-options.js';
@@ -48,4 +49,10 @@ export class CreateJobDto {
     message: 'framingMode harus salah satu dari pad atau smart.',
   })
   framingMode?: string;
+
+  @IsOptional()
+  @IsIn(CLIP_TEMPLATES, {
+    message: 'clipTemplate harus salah satu dari none atau title_card.',
+  })
+  clipTemplate?: string;
 }

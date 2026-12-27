@@ -38,6 +38,11 @@ enum FramingMode {
   smart
 }
 
+enum ClipTemplate {
+  none
+  title_card
+}
+
 model Job {
   id String @id @db.VarChar(12)
 
@@ -56,6 +61,7 @@ model Job {
   language        String?
   aspectRatio     String?
   framingMode     FramingMode @default(pad)
+  clipTemplate    ClipTemplate @default(none)
   errorMessage    String?
 
   createdAt  DateTime  @default(now())
