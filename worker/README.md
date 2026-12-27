@@ -14,7 +14,7 @@ POST /internal/jobs
   prepare    resolve/upload source, yt-dlp download, ffprobe
   transcribe extract audio, faster-whisper with word timestamps
   analyze    chunk transcript, Cloudflare Workers AI, validate and score clips
-  render     FFmpeg clips, loudnorm, smart reframe (optional), thumbnail, ffprobe verification
+  render     FFmpeg clips, loudnorm, smart reframe (optional), title_card banner overlay (optional), thumbnail, ffprobe verification
   callbacks  POST /internal/jobs/:id/{progress,clips,complete,fail}
 ```
 
@@ -38,6 +38,14 @@ for smart reframe uses `opencv-python-headless` (installed from
 `models/LICENSE`). If OpenCV or the model file is unavailable, the Worker logs a
 warning once and falls back to blur-fill for smart mode; `pad` mode never uses
 the detector.
+
+Title-card banners use Pillow (listed in `pyproject.toml`) and the bundled
+variable font `src/clipze_worker/assets/fonts/PlusJakartaSans-Variable.ttf`
+(weight 500 / Medium via variation axes). The font is from the Plus Jakarta
+Sans project (`https://github.com/tokotype/PlusJakartaSans`) and is licensed
+under SIL Open Font License 1.1; the license text is bundled at
+`src/clipze_worker/assets/fonts/OFL.txt`. No environment variable is needed
+for the font path.
 
 ## Setup
 
@@ -125,8 +133,10 @@ data/jobs/<job-id>/
 └── thumbnail.jpg      # kept, from the highest-scored clip
 ```
 
-`audio.wav` and FFmpeg progress files are temporary and removed automatically.
-On a failed Job the source file is kept for debugging.
+`audio.wav`, FFmpeg progress files, and temporary `.banner-NN.png` title-card
+overlays are temporary and removed automatically (banner PNGs are deleted in a
+`finally` block per clip, including on failure). On a failed Job the source
+file is kept for debugging.
 
 There is no TTL or automatic cleanup of Job directories. Rendered clips,
 `transcript.json`, and `thumbnail.jpg` stay on disk until removed manually.
@@ -155,6 +165,20 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
   aspect ratios skip detection and use the full frame. Smart reframe never adds
   zoom beyond the full crop and never fails a Job — planning/detection errors
   fall back to `pad`/blur-fill, while cancellation still propagates.
+- Clip template: `clipTemplate` in `options` is `none` (default when omitted)
+  or `title_card`. With `none`, clips render without text overlay and the LLM
+  prompt/schema are unchanged. With `title_card`, the same per-chunk LLM call
+  requests `hook_title` per clip (Bahasa Indonesia, hard max 64 characters,
+  one sentence, truthful to the clip, no emoji/hashtags/quotes/ALL CAPS,
+  spoilers, or clichés). The hook is burned into a solid white full-width
+  banner at the top of the canvas (about 12% of canvas height) with centered
+  black text in bundled Plus Jakarta Sans, scaled by `min(width,height)/1080`,
+  base font 54 px auto-shrinking to 36 px, vertical/horizontal padding 28/48
+  px, max 3 lines, static for the entire clip. The banner PNG is overlaid by
+  FFmpeg after framing finishes, so it works for `pad` and `smart`; thumbnails
+  inherit it. Banner text falls back from `hook_title` to clip `title` to
+  `Klip N`; an invalid/missing hook never discards the clip. `hook_title` is
+  not stored in the database or returned by callbacks/API.
 - Output: H.264, AAC, `yuv420p`, `+faststart`, loudness normalized to
   `I=-16:TP=-1.5:LRA=11`.
 
@@ -187,6 +211,12 @@ Integration tests marked `integration` need `ffmpeg`/`ffprobe`; run them with:
   `WHISPER_COMPUTE=float16` on a supported GPU.
 - **`ffmpeg` not found**: install FFmpeg and/or set `FFMPEG_PATH` and
   `FFPROBE_PATH`.
+- **Title card render fails (`Pillow`/font missing)**: re-run
+  `.\.venv\Scripts\python.exe -m pip install -e ".[dev]"` to install Pillow
+  and package the bundled font. Verify
+  `src/clipze_worker/assets/fonts/PlusJakartaSans-Variable.ttf` exists. The
+  Worker raises a clear render error instead of silently producing clips
+  without the requested banner; `clipTemplate=none` is unaffected.
 - **Smart reframe always renders blur-fill**: ensure `opencv-python-headless`
   is installed (re-run `pip install -e ".[dev]"` after pulling this change) and
   that the bundled model exists under `src/clipze_worker/models/`. If

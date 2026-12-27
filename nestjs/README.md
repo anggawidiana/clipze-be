@@ -110,6 +110,7 @@ Optional processing options:
 | `language` | `auto`, `id`, `en` |
 | `aspectRatio` | `9:16`, `1:1`, `16:9` |
 | `framingMode` | `pad` (default), `smart` |
+| `clipTemplate` | `none` (default), `title_card` |
 
 `framingMode=smart` renders each shot with automatic hybrid framing: a
 static/group crop when all faces fit the full target-ratio crop, a crop that
@@ -117,6 +118,16 @@ follows a single moving subject (no extra zoom), or blur-fill (full frame over a
 blurred copy of the same video) when faces are far apart or none are detected.
 Detection/planning failures fall back to `pad`/blur-fill and never fail the Job.
 Job responses (detail and list) also include `framingMode`.
+
+`clipTemplate=title_card` renders a white full-width banner at the top of each
+clip with a centered black AI-generated hook title (Bahasa Indonesia, max 64
+characters, max 3 lines, static for the clip) and the thumbnail inherits it.
+The hook is displayed only in the video and is not stored or returned by the
+API. Banner text falls back to the clip `title`, then `Klip N`, when the hook
+is missing/invalid. `clipTemplate` is persisted with the Job and included in
+detail and list responses; the default is `none`. Unsupported values return
+HTTP 400. A template is chosen only at creation time; there is no re-render or
+template-switch endpoint.
 
 Retry is a new `POST /api/jobs` request. The failed Job is left unchanged.
 
@@ -158,7 +169,9 @@ and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
 | `POST` | `/internal/jobs/:id/fail` | `{ message }` |
 
 NestJS calls `POST {WORKER_URL}/internal/jobs` with
-`{ jobId, inputType, sourcePath, sourceUrl, options }`. `sourcePath` is relative
+`{ jobId, inputType, sourcePath, sourceUrl, options }`, where `options` includes
+`durationSeconds`, `language`, `aspectRatio`, `framingMode`, and
+`clipTemplate`. `sourcePath` is relative
 to `DATA_DIR` (`jobs/<job-id>/source.<ext>`); media files are never sent over
 HTTP. `sourceDurationSeconds` is only used to enforce `MAX_VIDEO_MINUTES` and is
 not persisted, so the clip duration option (`durationSeconds`) is preserved.
