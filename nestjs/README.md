@@ -91,7 +91,7 @@ Error:
 | `GET` | `/api/jobs/:id/clips/:clipId` | Clip detail with preview/download URLs |
 | `GET` | `/api/jobs/:id/clips/:clipId/stream` | Stream a rendered clip (supports `Range`) |
 | `GET` | `/api/jobs/:id/clips/:clipId/download` | Download a rendered clip |
-| `GET` | `/api/jobs/:id/download` | Download a ZIP of all rendered clips |
+| `GET` | `/api/jobs/:id/download` | Download a ZIP of all rendered clips plus `captions.txt` |
 | `GET` | `/api/jobs/:id/thumbnail` | Job thumbnail |
 
 ### Create a Job
@@ -136,7 +136,20 @@ Uploads are written to `DATA_DIR/tmp` first and moved to
 return HTTP 415; files above `MAX_UPLOAD_MB` return HTTP 413.
 
 Clip downloads use the stored file name (`clip-NN.mp4`). The ZIP endpoint
-returns 404 until the Job has at least one rendered clip.
+returns 404 until the Job has at least one rendered clip. A finished Job's ZIP
+always contains `captions.txt` in addition to the mp4 files: UTF-8 text with a
+Clipze/Job header and, per clip ordered by `order`, the clip heading, caption,
+and hashtags joined with spaces. Clips without caption and hashtags get the
+placeholder `(Caption belum tersedia untuk klip ini.)`. The file is built in
+memory per download request and is not stored under `DATA_DIR/jobs`.
+
+Clip responses (`GET /api/jobs/:id`, `/api/jobs/:id/clips`, and
+`GET /api/jobs/:id/clips/:clipId`) include `caption` (`string | null`) and
+`hashtags` (`string[]`, 0–10 items). Both are produced by the Worker during the
+same analysis call for every new Job; URL Jobs include a trailing
+`Sumber: <sourceUrl>` line in `caption`, while upload Jobs do not. Old Jobs have
+`caption: null` and `hashtags: []` (no backfill). There is no caption editing
+endpoint.
 
 ### Job lifecycle
 
@@ -164,7 +177,7 @@ and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
 | Method | Path | Body |
 | --- | --- | --- |
 | `POST` | `/internal/jobs/:id/progress` | `{ stage, progress, sourceDurationSeconds? }` |
-| `POST` | `/internal/jobs/:id/clips` | `{ clips: [{ order, title?, reason?, score, startSeconds, endSeconds, fileName }] }` |
+| `POST` | `/internal/jobs/:id/clips` | `{ clips: [{ order, title?, reason?, score, startSeconds, endSeconds, fileName, caption?, hashtags? }] }` — `caption` max 1000 chars, `hashtags` max 10 items @ max 31 chars; omitted fields are stored as `null`/`[]` |
 | `POST` | `/internal/jobs/:id/complete` | `{ title?, thumbnailPath?, engine? }` |
 | `POST` | `/internal/jobs/:id/fail` | `{ message }` |
 
@@ -177,6 +190,12 @@ HTTP. `sourceDurationSeconds` is only used to enforce `MAX_VIDEO_MINUTES` and is
 not persisted, so the clip duration option (`durationSeconds`) is preserved.
 The Worker may also receive `POST /internal/jobs/:id/cancel` when NestJS
 stops a Job (for example a video longer than `MAX_VIDEO_MINUTES`).
+
+Deploy NestJS (including the additive `add_clip_caption` migration that adds
+`clips.caption` and `clips.hashtags`) before or together with the Worker. The
+global `ValidationPipe` uses `forbidNonWhitelisted`, so an old NestJS rejects
+callbacks containing `caption`/`hashtags` with HTTP 400. A new NestJS still
+accepts old Worker payloads without those fields.
 
 ### Environment
 

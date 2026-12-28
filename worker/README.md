@@ -13,7 +13,7 @@ The Worker never talks to PostgreSQL and never exposes a public API.
 POST /internal/jobs
   prepare    resolve/upload source, yt-dlp download, ffprobe
   transcribe extract audio, faster-whisper with word timestamps
-  analyze    chunk transcript, Cloudflare Workers AI, validate and score clips
+  analyze    chunk transcript, Cloudflare Workers AI, validate/score clips and build caption + hashtags
   render     FFmpeg clips, loudnorm, smart reframe (optional), title_card banner overlay (optional), thumbnail, ffprobe verification
   callbacks  POST /internal/jobs/:id/{progress,clips,complete,fail}
 ```
@@ -179,6 +179,31 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
   inherit it. Banner text falls back from `hook_title` to clip `title` to
   `Klip N`; an invalid/missing hook never discards the clip. `hook_title` is
   not stored in the database or returned by callbacks/API.
+- Post caption & hashtags: every new Job (both `clipTemplate` values) asks the
+  same per-chunk LLM analysis call for a `caption` and `hashtags` per clip
+  (properties are optional in the JSON schema, not `required`).
+  - `caption`: always Bahasa Indonesia, 1–2 sentences (target 120–220
+    characters, hard max 300), truthful to the clip, no emoji/hashtags/wrapping
+    quotes/spoilers. Sanitized with NFKC, control/format/symbol removal,
+    whitespace collapse, wrapping-quote stripping, and truncation to 300
+    characters. Invalid/empty caption becomes `null` without discarding the
+    clip.
+  - `hashtags`: 6–10 tags requested; normalized to lowercase, prefixed `#`,
+    letters/numbers/underscore only, max 30 characters after `#`, deduplicated
+    in order, capped at 10 items. Empty/invalid list becomes `[]`; an invalid
+    hashtag never discards the clip or Job.
+  - Source credit: for URL Jobs (`inputType=url` with `sourceUrl`) and a
+    non-null caption, the Worker appends `\n\nSumber: <sourceUrl>` outside the
+    AI text and keeps the total callback caption ≤ 1000 characters by trimming
+    the AI part first. Upload Jobs get no `Sumber:` line.
+  - Callback: `POST /internal/jobs/{id}/clips` sends `caption` (or omits it
+    when `null`) and `hashtags` (0–10 items) per clip. `ClipCallback` enforces
+    `caption` max 1000 characters and hashtag items max 31 characters
+    (including `#`).
+  - `CloudflareClient.MAX_RESPONSE_TOKENS` is 1536 for 2 clips + fields +
+    caption + hashtags. If a model rejects the `hashtags` array in
+    `json_schema`, switch the schema property to a space-separated string; the
+    parser already accepts both forms.
 - Output: H.264, AAC, `yuv420p`, `+faststart`, loudness normalized to
   `I=-16:TP=-1.5:LRA=11`.
 
