@@ -16,19 +16,31 @@ JOB_ID = "abcdef123456"
 
 
 def make_payload(
-    framing_mode: str | None = None, clip_template: str | None = None
+    framing_mode: str | None = None,
+    clip_template: str | None = None,
+    source_url: str | None = None,
 ) -> JobPayload:
+    options = {
+        "durationSeconds": 30,
+        "language": "id",
+        "aspectRatio": "9:16",
+        "framingMode": framing_mode,
+        "clipTemplate": clip_template,
+    }
+
+    if source_url is not None:
+        return JobPayload(
+            jobId=JOB_ID,
+            inputType="url",
+            sourceUrl=source_url,
+            options=options,
+        )
+
     return JobPayload(
         jobId=JOB_ID,
         inputType="upload",
         sourcePath=f"jobs/{JOB_ID}/source.mp4",
-        options={
-            "durationSeconds": 30,
-            "language": "id",
-            "aspectRatio": "9:16",
-            "framingMode": framing_mode,
-            "clipTemplate": clip_template,
-        },
+        options=options,
     )
 
 
@@ -376,3 +388,177 @@ def test_process_job_forwards_title_card_clip_template(
 
     assert captured_hook_flags == [True]
     assert captured_templates == ["title_card"]
+
+
+def run_process_job_for_clip(
+    settings,
+    fake_callbacks,
+    cancel_event,
+    monkeypatch,
+    payload: JobPayload,
+    candidate: ClipCandidate,
+):
+    job_dir = ensure_job_dir(settings, payload.jobId)
+    rendered_clip = RenderedClip(
+        order=1,
+        start=candidate.start,
+        end=candidate.end,
+        title=candidate.title,
+        reason=candidate.reason,
+        score=candidate.score,
+        file_name="clip-01.mp4",
+        path=job_dir / "clip-01.mp4",
+        caption=candidate.caption,
+        hashtags=candidate.hashtags,
+    )
+
+    monkeypatch.setattr(
+        orchestrator,
+        "prepare_source",
+        lambda *args, **kwargs: SourceInfo(
+            path=job_dir / "source.mp4",
+            duration_seconds=60.0,
+            width=640,
+            height=360,
+            fps=30.0,
+        ),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "transcribe_source",
+        lambda *args, **kwargs: make_transcript(),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "analyze_transcript",
+        lambda *args, **kwargs: [candidate],
+    )
+
+    def fake_render(*args, **kwargs):
+        rendered_clip.path.write_bytes(b"clip")
+        (job_dir / "thumbnail.jpg").write_bytes(b"thumb")
+        return [rendered_clip], "thumbnail.jpg"
+
+    monkeypatch.setattr(orchestrator, "render_clips", fake_render)
+
+    components = PipelineComponents(
+        downloader=object(), transcriber=object(), llm=object()
+    )
+
+    orchestrator.process_job(
+        settings, payload, components, fake_callbacks, cancel_event
+    )
+
+    _, clips = fake_callbacks.clips_updates[0]
+    return clips.clips[0]
+
+
+def test_process_job_appends_source_credit_for_url_jobs(
+    settings, fake_callbacks, cancel_event, monkeypatch
+) -> None:
+    candidate = ClipCandidate(
+        start=0.0,
+        end=10.0,
+        title="Klip",
+        reason="Alasan",
+        score=8,
+        caption="Caption AI yang menarik.",
+        hashtags=("#bisnis", "#mindset"),
+    )
+
+    clip = run_process_job_for_clip(
+        settings,
+        fake_callbacks,
+        cancel_event,
+        monkeypatch,
+        make_payload(source_url="https://www.youtube.com/watch?v=abc123"),
+        candidate,
+    )
+
+    assert clip.caption == (
+        "Caption AI yang menarik.\n\nSumber: https://www.youtube.com/watch?v=abc123"
+    )
+    assert clip.hashtags == ["#bisnis", "#mindset"]
+
+
+def test_process_job_does_not_add_source_credit_for_upload_jobs(
+    settings, fake_callbacks, cancel_event, monkeypatch
+) -> None:
+    candidate = ClipCandidate(
+        start=0.0,
+        end=10.0,
+        title="Klip",
+        reason="Alasan",
+        score=8,
+        caption="Caption AI yang menarik.",
+        hashtags=("#bisnis",),
+    )
+
+    clip = run_process_job_for_clip(
+        settings,
+        fake_callbacks,
+        cancel_event,
+        monkeypatch,
+        make_payload(),
+        candidate,
+    )
+
+    assert clip.caption == "Caption AI yang menarik."
+    assert "Sumber:" not in clip.caption
+    assert clip.hashtags == ["#bisnis"]
+
+
+def test_process_job_keeps_missing_caption_none_for_url_jobs(
+    settings, fake_callbacks, cancel_event, monkeypatch
+) -> None:
+    candidate = ClipCandidate(
+        start=0.0,
+        end=10.0,
+        title="Klip",
+        reason="Alasan",
+        score=8,
+        caption=None,
+        hashtags=("#bisnis",),
+    )
+
+    clip = run_process_job_for_clip(
+        settings,
+        fake_callbacks,
+        cancel_event,
+        monkeypatch,
+        make_payload(source_url="https://www.youtube.com/watch?v=abc123"),
+        candidate,
+    )
+
+    assert clip.caption is None
+    assert clip.hashtags == ["#bisnis"]
+
+
+def test_process_job_truncates_caption_but_keeps_the_source_line(
+    settings, fake_callbacks, cancel_event, monkeypatch
+) -> None:
+    source_url = "https://www.youtube.com/watch?v=" + "a" * 900
+    suffix = f"\n\nSumber: {source_url}"
+    candidate = ClipCandidate(
+        start=0.0,
+        end=10.0,
+        title="Klip",
+        reason="Alasan",
+        score=8,
+        caption="x" * 300,
+        hashtags=("#bisnis",),
+    )
+
+    clip = run_process_job_for_clip(
+        settings,
+        fake_callbacks,
+        cancel_event,
+        monkeypatch,
+        make_payload(source_url=source_url),
+        candidate,
+    )
+
+    expected_ai_length = 1000 - len(suffix)
+    assert clip.caption == "x" * expected_ai_length + suffix
+    assert len(clip.caption) <= 1000
+    assert clip.caption.endswith(suffix)

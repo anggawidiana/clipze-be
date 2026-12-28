@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -84,6 +84,10 @@ class ClipCallback(BaseModel):
     startSeconds: float = Field(ge=0)
     endSeconds: float = Field(ge=0)
     fileName: str = Field(min_length=1, max_length=255)
+    caption: str | None = Field(default=None, max_length=1000)
+    hashtags: list[Annotated[str, Field(max_length=31)]] = Field(
+        default_factory=list, max_length=10
+    )
 
     @field_validator("fileName")
     @classmethod

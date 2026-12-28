@@ -11,7 +11,10 @@ from clipze_worker.errors import (
     NoClipAboveThresholdError,
 )
 from clipze_worker.pipeline.analyze import (
+    MAX_CAPTION_CHARS,
     MAX_CLIPS_PER_CHUNK,
+    MAX_HASHTAG_CHARS,
+    MAX_HASHTAGS,
     MAX_HOOK_TITLE_CHARS,
     MAX_REASON_CHARS,
     MAX_TITLE_CHARS,
@@ -722,3 +725,249 @@ def test_hook_title_is_ignored_when_template_is_not_active(
     assert result[0].hook_title is None
     assert "hook_title" not in llm.calls[0][0]
     assert llm.schemas[0] == build_clip_response_schema()
+
+
+def make_clip_item(**overrides: object) -> dict[str, object]:
+    item: dict[str, object] = {
+        "start_id": 0,
+        "end_id": 3,
+        "title": "Momen",
+        "reason": "Alasan",
+        "score": 9,
+    }
+    item.update(overrides)
+    return item
+
+
+def test_caption_and_hashtag_rules_are_always_included() -> None:
+    default_prompt = build_system_prompt(30.0, 60.0)
+    hook_prompt = build_system_prompt(30.0, 60.0, include_hook_title=True)
+
+    for prompt in (default_prompt, hook_prompt):
+        assert '"caption":"..."' in prompt
+        assert '"hashtags":["#...","#..."]' in prompt
+        assert "caption adalah teks caption posting" in prompt
+        assert "termasuk untuk video berbahasa Inggris" in prompt
+        assert f"maksimal {MAX_CAPTION_CHARS} karakter" in prompt
+        assert f"maksimal {MAX_HASHTAG_CHARS} karakter setelah '#'" in prompt
+        assert f"maksimal {MAX_HASHTAGS} tag" in prompt
+        assert "tanpa emoji" in prompt
+
+    caption_line = "caption adalah teks caption posting"
+
+    def caption_block(prompt: str) -> str:
+        lines = prompt.splitlines()
+        start = next(index for index, line in enumerate(lines) if caption_line in line)
+        return "\n".join(lines[start : start + 4])
+
+    assert caption_block(default_prompt) == caption_block(hook_prompt)
+
+
+def test_caption_and_hashtags_are_optional_in_response_schema() -> None:
+    for include_hook_title in (False, True):
+        schema = build_clip_response_schema(include_hook_title=include_hook_title)
+        item = schema["properties"]["clips"]["items"]
+
+        assert item["properties"]["caption"] == {
+            "type": "string",
+            "maxLength": MAX_CAPTION_CHARS,
+        }
+        assert item["properties"]["hashtags"] == {
+            "type": "array",
+            "maxItems": MAX_HASHTAGS,
+            "items": {"type": "string", "maxLength": MAX_HASHTAG_CHARS + 1},
+        }
+        assert "caption" not in item["required"]
+        assert "hashtags" not in item["required"]
+
+
+def test_caption_and_hashtags_are_parsed_and_sanitized(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    make_clip_item(
+                        caption=(
+                            '  "Kenapa   bisnis gagal? \U0001f680  '
+                            'Ternyata bukan soal produk."  '
+                        ),
+                        hashtags=[
+                            "#Bisnis",
+                            "mindset",
+                            "#BISNIS",
+                            "#tag!@#",
+                            "#",
+                            "#Podcast_Indonesia",
+                            "#podcast_Indonesia",
+                            "a" * (MAX_HASHTAG_CHARS + 1),
+                        ],
+                    )
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert len(result) == 1
+    assert result[0].caption == ("Kenapa bisnis gagal? Ternyata bukan soal produk.")
+    assert result[0].hashtags == (
+        "#bisnis",
+        "#mindset",
+        "#tag",
+        "#podcast_indonesia",
+    )
+
+
+def test_hashtags_accept_a_space_separated_string(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    make_clip_item(
+                        caption="Caption valid.",
+                        hashtags="#Satu, #Dua #satu #Tiga_empat",
+                    )
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert result[0].hashtags == ("#satu", "#dua", "#tiga_empat")
+
+
+def test_hashtags_are_capped_at_the_maximum(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [{"clips": [make_clip_item(hashtags=[f"tag{index}" for index in range(15)])]}]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert result[0].hashtags == tuple(f"#tag{index}" for index in range(MAX_HASHTAGS))
+
+
+def test_long_caption_is_truncated(settings, fake_callbacks, cancel_event) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm([{"clips": [make_clip_item(caption="a" * 500)]}])
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert result[0].caption == "a" * MAX_CAPTION_CHARS
+
+
+@pytest.mark.parametrize("caption", [None, 123, ["x"], "", "   ", "\U0001f631 #", '""'])
+def test_invalid_caption_keeps_the_clip(
+    settings, fake_callbacks, cancel_event, caption
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm([{"clips": [make_clip_item(caption=caption)]}])
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert len(result) == 1
+    assert result[0].title == "Momen"
+    assert result[0].caption is None
+    assert result[0].hashtags == ()
+
+
+@pytest.mark.parametrize(
+    "hashtags",
+    [None, {"a": 1}, "", [], "   ", "#", 123, ["!@#"], ["a" * 31], [123, None]],
+)
+def test_invalid_hashtags_keep_the_clip(
+    settings, fake_callbacks, cancel_event, hashtags
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm([{"clips": [make_clip_item(hashtags=hashtags)]}])
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    assert len(result) == 1
+    assert result[0].caption is None
+    assert result[0].hashtags == ()
+
+
+def test_title_card_keeps_caption_and_hashtags_separate_from_hook(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    make_clip_item(
+                        hook_title="Hook untuk banner",
+                        caption="Caption posting yang berbeda dari hook.",
+                        hashtags=["#bisnis", "#mindset"],
+                    )
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+        include_hook_title=True,
+    )
+
+    assert result[0].hook_title == "Hook untuk banner"
+    assert result[0].caption == "Caption posting yang berbeda dari hook."
+    assert result[0].hashtags == ("#bisnis", "#mindset")

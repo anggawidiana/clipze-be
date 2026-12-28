@@ -8,6 +8,7 @@ from ..models import (
     ClipCallback,
     ClipsCallback,
     CompleteCallback,
+    InputType,
     JobPayload,
 )
 from ..paths import (
@@ -22,6 +23,26 @@ from .factory import PipelineComponents
 from .prepare import prepare_source
 from .render import DEFAULT_ASPECT, render_clips
 from .transcribe import transcribe_source
+
+MAX_CALLBACK_CAPTION_CHARS = 1000
+SOURCE_CREDIT_PREFIX = "\n\nSumber: "
+
+
+def _finalize_caption(caption: str | None, payload: JobPayload) -> str | None:
+    if caption is None:
+        return None
+
+    if payload.inputType is not InputType.url or not payload.sourceUrl:
+        return caption[:MAX_CALLBACK_CAPTION_CHARS] or None
+
+    suffix = f"{SOURCE_CREDIT_PREFIX}{payload.sourceUrl}"
+    available = MAX_CALLBACK_CAPTION_CHARS - len(suffix)
+
+    if available <= 0:
+        return suffix[:MAX_CALLBACK_CAPTION_CHARS]
+
+    trimmed = caption[:available].rstrip()
+    return f"{trimmed}{suffix}" if trimmed else None
 
 
 def process_job(
@@ -91,6 +112,8 @@ def process_job(
                 startSeconds=round(clip.start, 3),
                 endSeconds=round(clip.end, 3),
                 fileName=clip.file_name,
+                caption=_finalize_caption(clip.caption, payload),
+                hashtags=list(clip.hashtags),
             )
             for clip in rendered
         ]

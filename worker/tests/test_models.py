@@ -149,3 +149,63 @@ def test_fail_message_is_limited_to_500_characters() -> None:
 def test_progress_stage_is_limited_to_pipeline_stages() -> None:
     with pytest.raises(ValidationError):
         ProgressCallback(stage="done", progress=100)
+
+
+def test_clip_callback_caption_and_hashtags_default_to_empty() -> None:
+    clip = ClipCallback(
+        order=1,
+        score=8,
+        startSeconds=0,
+        endSeconds=10,
+        fileName="clip-01.mp4",
+    )
+
+    assert clip.caption is None
+    assert clip.hashtags == []
+    assert "caption" not in clip.model_dump(exclude_none=True)
+
+
+def test_clip_callback_accepts_caption_and_hashtags() -> None:
+    clip = ClipCallback(
+        order=1,
+        score=8,
+        startSeconds=0,
+        endSeconds=10,
+        fileName="clip-01.mp4",
+        caption="Caption posting yang valid.",
+        hashtags=["#bisnis", "#" + "a" * 30],
+    )
+
+    assert clip.caption == "Caption posting yang valid."
+    assert clip.hashtags == ["#bisnis", "#" + "a" * 30]
+
+
+@pytest.mark.parametrize(
+    "hashtags",
+    [
+        ["#" + "a" * 31],
+        [f"#tag{index}" for index in range(11)],
+    ],
+)
+def test_clip_callback_rejects_invalid_hashtags(hashtags) -> None:
+    with pytest.raises(ValidationError):
+        ClipCallback(
+            order=1,
+            score=8,
+            startSeconds=0,
+            endSeconds=10,
+            fileName="clip-01.mp4",
+            hashtags=hashtags,
+        )
+
+
+def test_clip_callback_rejects_caption_over_1000_characters() -> None:
+    with pytest.raises(ValidationError):
+        ClipCallback(
+            order=1,
+            score=8,
+            startSeconds=0,
+            endSeconds=10,
+            fileName="clip-01.mp4",
+            caption="x" * 1001,
+        )

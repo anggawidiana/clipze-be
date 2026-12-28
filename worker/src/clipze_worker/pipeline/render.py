@@ -161,6 +161,8 @@ def render_clips(
                     score=candidate.score,
                     file_name=file_name,
                     path=destination,
+                    caption=candidate.caption,
+                    hashtags=candidate.hashtags,
                 )
             )
 

@@ -77,6 +77,8 @@ class ClipCandidate:
     reason: str | None
     score: int
     hook_title: str | None = None
+    caption: str | None = None
+    hashtags: tuple[str, ...] = ()
 
     @property
     def duration(self) -> float:
@@ -93,6 +95,8 @@ class RenderedClip:
     score: int
     file_name: str
     path: Path
+    caption: str | None = None
+    hashtags: tuple[str, ...] = ()
 
     @property
     def duration(self) -> float:

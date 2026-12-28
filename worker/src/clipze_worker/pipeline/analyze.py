@@ -40,6 +40,14 @@ MAX_CLIPS_PER_CHUNK = 2
 MAX_TITLE_CHARS = 80
 MAX_HOOK_TITLE_CHARS = 64
 MAX_REASON_CHARS = 200
+MAX_CAPTION_CHARS = 300
+MAX_HASHTAGS = 10
+MAX_HASHTAG_CHARS = 30
+
+_CAPTION_PROMPT_TARGET = "120-220"
+_HASHTAGS_PROMPT_TARGET = "6-10"
+_WRAPPING_QUOTES = "\"'\u201c\u201d\u2018\u2019"
+_CAPTION_DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "So"})
 
 _HOOK_ALLOWED_PUNCTUATION = frozenset(".,!?;:-()/%&+\u2026")
 _HOOK_TRANSLATION = str.maketrans(
@@ -75,7 +83,8 @@ def build_system_prompt(
     if include_hook_title:
         format_line = (
             'Format: {"clips":[{"start_id":<int>,"end_id":<int>,"title":"...",'
-            '"hook_title":"...","reason":"...","score":<1-10>}]}\n'
+            '"hook_title":"...","caption":"...","hashtags":["#...","#..."],'
+            '"reason":"...","score":<1-10>}]}\n'
         )
         hook_rules = (
             "- hook_title adalah teks hook untuk banner di video, dalam Bahasa "
@@ -96,9 +105,31 @@ def build_system_prompt(
     else:
         format_line = (
             'Format: {"clips":[{"start_id":<int>,"end_id":<int>,'
-            '"title":"...","reason":"...","score":<1-10>}]}\n'
+            '"title":"...","caption":"...","hashtags":["#...","#..."],'
+            '"reason":"...","score":<1-10>}]}\n'
         )
         hook_rules = ""
+
+    caption_rules = (
+        "- caption adalah teks caption posting untuk media sosial, selalu dalam "
+        f"Bahasa Indonesia (termasuk untuk video berbahasa Inggris), 1-2 "
+        f"kalimat, target {_CAPTION_PROMPT_TARGET} karakter, maksimal "
+        f"{MAX_CAPTION_CHARS} karakter.\n"
+        "- caption harus jujur dan didukung isi klip: kalimat pertama langsung "
+        "menarik perhatian (boleh pertanyaan yang dijawab klip), tanpa "
+        "membocorkan akhir cerita, tanpa clickbait kosong, tanpa emoji, "
+        "hashtag, tanda kutip, atau huruf kapital semua; ikuti register bicara "
+        "pembicara (santai/formal); boleh diakhiri satu ajakan atau pertanyaan "
+        "singkat.\n"
+        '- Hindari pembuka klise untuk caption: "Di video ini", "Simak sampai '
+        'habis", "Wajib tahu".\n'
+        f"- hashtags berisi {_HASHTAGS_PROMPT_TARGET} tag relevan dalam huruf "
+        "kecil, masing-masing diawali '#', tanpa spasi, hanya huruf/angka/"
+        f"underscore, maksimal {MAX_HASHTAG_CHARS} karakter setelah '#'; "
+        "gabungkan 2-3 topik klip, 2-3 niche (mis. #bisnis #mindset), dan 2-3 "
+        "tag umum relevan; tanpa duplikat, tanpa tag menyesatkan, maksimal "
+        f"{MAX_HASHTAGS} tag.\n"
+    )
 
     return (
         "Anda adalah editor video profesional. Tugas Anda memilih momen "
@@ -121,6 +152,7 @@ def build_system_prompt(
         "yang jelas, dan menarik untuk penonton baru.\n"
         f"- title dalam Bahasa Indonesia, maksimal {MAX_TITLE_CHARS} karakter.\n"
         f"{hook_rules}"
+        f"{caption_rules}"
         f"- reason dalam Bahasa Indonesia, maksimal {MAX_REASON_CHARS} "
         "karakter, jelaskan kenapa momen ini menarik.\n"
         "- score berupa bilangan bulat 1-10. Nilai apa adanya, jangan "
@@ -136,6 +168,10 @@ def build_clip_response_schema(*, include_hook_title: bool = False) -> dict[str,
     Constraining the schema keeps the generated JSON small and valid, which
     matters because a single chunk request must finish within the configured
     LLM timeout.
+
+    `caption` and `hashtags` are declared as optional properties (never in
+    `required`): if the model omits or mangles them the Clip must still be
+    valid and the Job must not fail.
     """
 
     item_properties: dict[str, Any] = {
@@ -151,6 +187,16 @@ def build_clip_response_schema(*, include_hook_title: bool = False) -> dict[str,
             "maxLength": MAX_HOOK_TITLE_CHARS,
         }
         required.append("hook_title")
+
+    item_properties["caption"] = {
+        "type": "string",
+        "maxLength": MAX_CAPTION_CHARS,
+    }
+    item_properties["hashtags"] = {
+        "type": "array",
+        "maxItems": MAX_HASHTAGS,
+        "items": {"type": "string", "maxLength": MAX_HASHTAG_CHARS + 1},
+    }
 
     item_properties["reason"] = {
         "type": "string",
@@ -379,6 +425,8 @@ def _candidate_from_item(
     hook_title = (
         _coerce_hook_title(item.get("hook_title")) if include_hook_title else None
     )
+    caption = _coerce_caption(item.get("caption"))
+    hashtags = _coerce_hashtags(item.get("hashtags"))
 
     return ClipCandidate(
         start=start,
@@ -387,6 +435,8 @@ def _candidate_from_item(
         reason=reason,
         score=score,
         hook_title=hook_title,
+        caption=caption,
+        hashtags=hashtags,
     )
 
 
@@ -568,3 +618,70 @@ def _coerce_hook_title(
         return None
 
     return text[:max_length].rstrip() or None
+
+
+def _coerce_caption(value: object, max_length: int = MAX_CAPTION_CHARS) -> str | None:
+    if not isinstance(value, str):
+        return None
+
+    normalized = unicodedata.normalize("NFKC", value)
+    cleaned: list[str] = []
+
+    for character in normalized:
+        if character.isspace():
+            cleaned.append(" ")
+            continue
+
+        category = unicodedata.category(character)
+
+        if category in _CAPTION_DROPPED_CATEGORIES:
+            continue
+
+        cleaned.append(character)
+
+    text = " ".join("".join(cleaned).split()).strip()
+    text = text.strip(_WRAPPING_QUOTES).strip()
+
+    if not text or not any(character.isalnum() for character in text):
+        return None
+
+    return text[:max_length].rstrip() or None
+
+
+def _coerce_hashtags(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        raw_tokens = value.split()
+    elif isinstance(value, (list, tuple)):
+        raw_tokens = []
+        for item in value:
+            if isinstance(item, str):
+                raw_tokens.extend(item.split())
+    else:
+        return ()
+
+    hashtags: list[str] = []
+    seen: set[str] = set()
+
+    for raw in raw_tokens:
+        normalized = unicodedata.normalize("NFKC", raw).lower().lstrip("#")
+        body = "".join(
+            character
+            for character in normalized
+            if character == "_" or unicodedata.category(character)[0] in {"L", "N", "M"}
+        )
+
+        if not body or len(body) > MAX_HASHTAG_CHARS:
+            continue
+
+        tag = f"#{body}"
+
+        if tag in seen:
+            continue
+
+        seen.add(tag)
+        hashtags.append(tag)
+
+        if len(hashtags) >= MAX_HASHTAGS:
+            break
+
+    return tuple(hashtags)
