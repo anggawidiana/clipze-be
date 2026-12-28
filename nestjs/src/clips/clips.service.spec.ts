@@ -13,6 +13,8 @@ function createClip(overrides: Partial<Clip> = {}): Clip {
     order: 1,
     title: 'Klip uji',
     reason: 'Alasan klip.',
+    caption: null,
+    hashtags: [],
     score: 8,
     startSeconds: 12.5,
     endSeconds: 42.5,
@@ -67,7 +69,13 @@ describe('ClipsService', () => {
 
     it('returns clips ordered by their position with file URLs', async () => {
       prisma.job.findUnique.mockResolvedValue({
-        clips: [createClip(), createClip({ id: 'clip-2', order: 2 })],
+        clips: [
+          createClip({
+            caption: 'Caption posting.',
+            hashtags: ['#bisnis', '#mindset'],
+          }),
+          createClip({ id: 'clip-2', order: 2 }),
+        ],
       });
 
       const result = await service.listByJob(JOB_ID);
@@ -77,8 +85,14 @@ describe('ClipsService', () => {
         id: CLIP_ID,
         order: 1,
         score: 8,
+        caption: 'Caption posting.',
+        hashtags: ['#bisnis', '#mindset'],
         streamUrl: `/api/jobs/${JOB_ID}/clips/${CLIP_ID}/stream`,
         downloadUrl: `/api/jobs/${JOB_ID}/clips/${CLIP_ID}/download`,
+      });
+      expect(result.data[1]).toMatchObject({
+        caption: null,
+        hashtags: [],
       });
       expect(prisma.job.findUnique).toHaveBeenCalledWith({
         where: { id: JOB_ID },
@@ -101,17 +115,35 @@ describe('ClipsService', () => {
       });
     });
 
-    it('returns the clip detail with its job id', async () => {
-      prisma.clip.findFirst.mockResolvedValue(createClip());
+    it('returns the clip detail with its job id, caption, and hashtags', async () => {
+      prisma.clip.findFirst.mockResolvedValue(
+        createClip({
+          caption: 'Caption posting.',
+          hashtags: ['#bisnis', '#mindset'],
+        }),
+      );
 
       const result = await service.findOne(JOB_ID, CLIP_ID);
 
       expect(result.data).toMatchObject({
         id: CLIP_ID,
         jobId: JOB_ID,
+        caption: 'Caption posting.',
+        hashtags: ['#bisnis', '#mindset'],
         streamUrl: `/api/jobs/${JOB_ID}/clips/${CLIP_ID}/stream`,
       });
       expect(result.data).not.toHaveProperty('fileName');
+    });
+
+    it('returns null caption and empty hashtags for legacy clips', async () => {
+      prisma.clip.findFirst.mockResolvedValue(createClip());
+
+      const result = await service.findOne(JOB_ID, CLIP_ID);
+
+      expect(result.data).toMatchObject({
+        caption: null,
+        hashtags: [],
+      });
     });
   });
 });

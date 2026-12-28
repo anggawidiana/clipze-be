@@ -21,6 +21,10 @@ import { extname } from 'node:path';
 import { ApiResult } from '../common/api-result.js';
 import { SkipResponseWrap } from '../common/decorators/skip-response-wrap.decorator.js';
 import { contentDisposition } from '../common/http/content-disposition.js';
+import {
+  buildCaptionsTxt,
+  CAPTIONS_FILE_NAME,
+} from './clip-captions.js';
 import { CreateJobDto } from './dto/create-job.dto.js';
 import { JobListQueryDto } from './dto/job-list-query.dto.js';
 import { THUMBNAIL_CONTENT_TYPES } from './job-file.constants.js';
@@ -111,6 +115,11 @@ export class JobsController {
     for (const entry of entries) {
       archive.file(entry.path, { name: entry.name });
     }
+
+    archive.append(buildCaptionsTxt(job, job.clips), {
+      name: CAPTIONS_FILE_NAME,
+      store: true,
+    });
 
     await archive.finalize();
   }

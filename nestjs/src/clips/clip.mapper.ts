@@ -6,6 +6,8 @@ export interface ClipResponse {
   order: number;
   title: string | null;
   reason: string | null;
+  caption: string | null;
+  hashtags: string[];
   score: number;
   startSeconds: number;
   endSeconds: number;
@@ -30,6 +32,8 @@ export function toClipResponse(clip: Clip): ClipResponse {
     order: clip.order,
     title: clip.title,
     reason: clip.reason,
+    caption: clip.caption,
+    hashtags: clip.hashtags,
     score: clip.score,
     startSeconds: clip.startSeconds,
     endSeconds: clip.endSeconds,

@@ -450,7 +450,42 @@ describe('JobsService', () => {
   });
 
   describe('saveClips', () => {
-    it('upserts clips for a running Job', async () => {
+    it('upserts clips with caption and hashtags for a running Job', async () => {
+      prisma.job.findUnique.mockResolvedValue({ status: 'running' });
+      prisma.clip.upsert.mockResolvedValue({});
+
+      const accepted = await service.saveClips(JOB_ID, [
+        {
+          order: 1,
+          title: 'Klip',
+          reason: 'Alasan',
+          caption: 'Caption posting.',
+          hashtags: ['#bisnis', '#mindset'],
+          score: 8,
+          startSeconds: 0,
+          endSeconds: 10,
+          fileName: 'clip-01.mp4',
+        },
+      ]);
+
+      expect(accepted).toBe(true);
+      expect(files.assertStoredFileName).toHaveBeenCalledWith('clip-01.mp4');
+      expect(prisma.clip.upsert).toHaveBeenCalledWith({
+        where: { jobId_order: { jobId: JOB_ID, order: 1 } },
+        create: expect.objectContaining({
+          jobId: JOB_ID,
+          order: 1,
+          caption: 'Caption posting.',
+          hashtags: ['#bisnis', '#mindset'],
+        }),
+        update: expect.objectContaining({
+          caption: 'Caption posting.',
+          hashtags: ['#bisnis', '#mindset'],
+        }),
+      });
+    });
+
+    it('defaults missing caption and hashtags for older Worker payloads', async () => {
       prisma.job.findUnique.mockResolvedValue({ status: 'running' });
       prisma.clip.upsert.mockResolvedValue({});
 
@@ -467,12 +502,17 @@ describe('JobsService', () => {
       ]);
 
       expect(accepted).toBe(true);
-      expect(files.assertStoredFileName).toHaveBeenCalledWith('clip-01.mp4');
-      expect(prisma.clip.upsert).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { jobId_order: { jobId: JOB_ID, order: 1 } },
+      expect(prisma.clip.upsert).toHaveBeenCalledWith({
+        where: { jobId_order: { jobId: JOB_ID, order: 1 } },
+        create: expect.objectContaining({
+          caption: null,
+          hashtags: [],
         }),
-      );
+        update: expect.objectContaining({
+          caption: null,
+          hashtags: [],
+        }),
+      });
     });
 
     it('ignores clips for a Job that is not running', async () => {

@@ -316,6 +316,8 @@ export class JobsService {
       const data = {
         title: clip.title ?? null,
         reason: clip.reason ?? null,
+        caption: clip.caption ?? null,
+        hashtags: clip.hashtags ?? [],
         score: clip.score,
         startSeconds: clip.startSeconds,
         endSeconds: clip.endSeconds,

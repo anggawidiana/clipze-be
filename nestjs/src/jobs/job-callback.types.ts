@@ -12,6 +12,8 @@ export interface JobClipUpdate {
   order: number;
   title?: string;
   reason?: string;
+  caption?: string;
+  hashtags?: string[];
   score: number;
   startSeconds: number;
   endSeconds: number;

@@ -30,6 +30,21 @@ export class JobClipDto implements JobClipUpdate {
   @MaxLength(1000, { message: 'reason maksimal 1000 karakter.' })
   reason?: string;
 
+  @IsOptional()
+  @IsString({ message: 'caption harus berupa teks.' })
+  @MaxLength(1000, { message: 'caption maksimal 1000 karakter.' })
+  caption?: string;
+
+  @IsOptional()
+  @IsArray({ message: 'hashtags harus berupa array.' })
+  @ArrayMaxSize(10, { message: 'hashtags maksimal 10 tag.' })
+  @IsString({ each: true, message: 'hashtags harus berupa teks.' })
+  @MaxLength(31, {
+    each: true,
+    message: 'setiap hashtag maksimal 31 karakter.',
+  })
+  hashtags?: string[];
+
   @Type(() => Number)
   @IsInt({ message: 'score harus berupa bilangan bulat.' })
   @Min(1, { message: 'score minimal 1.' })

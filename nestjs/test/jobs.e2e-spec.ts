@@ -175,6 +175,17 @@ describe('Jobs (e2e)', () => {
       .send(body);
   }
 
+  function getZip(path: string) {
+    return request(app.getHttpServer())
+      .get(apiUrl(path))
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+  }
+
   it('creates a Job from a public video URL', async () => {
     const response = await request(app.getHttpServer())
       .post(apiUrl('/jobs'))
@@ -603,6 +614,8 @@ describe('Jobs (e2e)', () => {
     expect(detail.clips).toHaveLength(1);
     expect(detail.clips[0]).toMatchObject({
       id: clipId,
+      caption: null,
+      hashtags: [],
       streamUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/stream`),
       downloadUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/download`),
     });
@@ -612,7 +625,13 @@ describe('Jobs (e2e)', () => {
       .expect(200);
     const listBody = listResponse.body as {
       success: true;
-      data: Array<{ id: string; streamUrl: string; downloadUrl: string }>;
+      data: Array<{
+        id: string;
+        caption: string | null;
+        hashtags: string[];
+        streamUrl: string;
+        downloadUrl: string;
+      }>;
       meta: null;
     };
 
@@ -620,6 +639,8 @@ describe('Jobs (e2e)', () => {
     expect(listBody.data).toHaveLength(1);
     expect(listBody.data[0]).toMatchObject({
       id: clipId,
+      caption: null,
+      hashtags: [],
       streamUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/stream`),
       downloadUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/download`),
     });
@@ -632,6 +653,8 @@ describe('Jobs (e2e)', () => {
         data: {
           id: string;
           jobId: string;
+          caption: string | null;
+          hashtags: string[];
           streamUrl: string;
           downloadUrl: string;
         };
@@ -641,6 +664,8 @@ describe('Jobs (e2e)', () => {
     expect(clipDetail).toMatchObject({
       id: clipId,
       jobId: job.id,
+      caption: null,
+      hashtags: [],
       streamUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/stream`),
       downloadUrl: apiUrl(`/jobs/${job.id}/clips/${clipId}/download`),
     });
@@ -687,6 +712,183 @@ describe('Jobs (e2e)', () => {
     expect(zipResponse.headers['content-type']).toBe('application/zip');
     expect(zipBody.length).toBeGreaterThan(0);
     expect(zipBody.subarray(0, 2).toString()).toBe('PK');
+    expect(zipBody.includes(Buffer.from('captions.txt'))).toBe(true);
+
+    const zipText = zipBody.toString('utf8');
+
+    expect(zipText).toContain('CLIPZE - CAPTION POSTING');
+    expect(zipText).toContain(`Job: ${job.id} - Tanpa judul`);
+    expect(zipText).toContain('Klip 01 - Klip uji (skor 8/10)');
+    expect(zipText).toContain('(Caption belum tersedia untuk klip ini.)');
+  });
+
+  it('stores clip captions and hashtags from Worker callbacks and includes them in the ZIP', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const job = await createUrlJob();
+      await waitForWorkerJob(job.id);
+      await waitForJobStatus(job.id, 'running');
+
+      const jobDirectory = join(dataDir, 'jobs', job.id);
+      await mkdir(jobDirectory, { recursive: true });
+      await writeFile(join(jobDirectory, 'clip-01.mp4'), Buffer.from('clip 1'));
+      await writeFile(join(jobDirectory, 'clip-02.mp4'), Buffer.from('clip 2'));
+
+      const caption =
+        'Caption posting pertama.\n\nSumber: https://example.com/video.mp4';
+
+      await postInternal(`/jobs/${job.id}/clips`, {
+        clips: [
+          {
+            order: 1,
+            title: 'Klip bercaption',
+            reason: 'Alasan.',
+            caption,
+            hashtags: ['#bisnis', '#mindset'],
+            score: 8,
+            startSeconds: 0,
+            endSeconds: 10,
+            fileName: 'clip-01.mp4',
+          },
+          {
+            order: 2,
+            title: 'Klip lama',
+            score: 7,
+            startSeconds: 10,
+            endSeconds: 20,
+            fileName: 'clip-02.mp4',
+          },
+        ],
+      }).expect(200);
+
+      const detailResponse = await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}`))
+        .expect(200);
+      const detail = (
+        detailResponse.body as {
+          data: JobBody & {
+            clips: Array<{
+              id: string;
+              order: number;
+              caption: string | null;
+              hashtags: string[];
+            }>;
+          };
+        }
+      ).data;
+
+      expect(detail.clips).toHaveLength(2);
+      expect(detail.clips[0]).toMatchObject({
+        order: 1,
+        caption,
+        hashtags: ['#bisnis', '#mindset'],
+      });
+      expect(detail.clips[1]).toMatchObject({
+        order: 2,
+        caption: null,
+        hashtags: [],
+      });
+
+      const clipId = detail.clips[0]?.id as string;
+
+      const listResponse = await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}/clips`))
+        .expect(200);
+      expect(listResponse.body).toMatchObject({
+        data: [
+          { id: clipId, caption, hashtags: ['#bisnis', '#mindset'] },
+          { caption: null, hashtags: [] },
+        ],
+      });
+
+      const clipResponse = await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}/clips/${clipId}`))
+        .expect(200);
+      expect((clipResponse.body as { data: unknown }).data).toMatchObject({
+        id: clipId,
+        caption,
+        hashtags: ['#bisnis', '#mindset'],
+      });
+
+      const zipResponse = await getZip(`/jobs/${job.id}/download`).expect(
+        200,
+      );
+      const zipText = (zipResponse.body as Buffer).toString('utf8');
+
+      expect(zipText).toContain('captions.txt');
+      expect(zipText).toContain(`Job: ${job.id} - Tanpa judul`);
+      expect(zipText).toContain('Klip 01 - Klip bercaption (skor 8/10)');
+      expect(zipText).toContain(caption);
+      expect(zipText).toContain('#bisnis #mindset');
+      expect(zipText).toContain('Klip 02 - Klip lama (skor 7/10)');
+      expect(zipText).toContain('(Caption belum tersedia untuk klip ini.)');
+      expect(zipText.indexOf('Klip 01 - Klip bercaption')).toBeLessThan(
+        zipText.indexOf('Klip 02 - Klip lama'),
+      );
+
+      await postInternal(`/jobs/${job.id}/fail`, {
+        message: 'Selesai untuk pengujian.',
+      }).expect(200);
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
+  it('rejects invalid caption and hashtags in Worker clip callbacks', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const job = await createUrlJob();
+      await waitForWorkerJob(job.id);
+      await waitForJobStatus(job.id, 'running');
+
+      const baseClip = {
+        order: 1,
+        title: 'Klip uji',
+        score: 8,
+        startSeconds: 0,
+        endSeconds: 10,
+        fileName: 'clip-01.mp4',
+      };
+
+      const tooManyHashtags = await postInternal(`/jobs/${job.id}/clips`, {
+        clips: [
+          {
+            ...baseClip,
+            hashtags: Array.from(
+              { length: 11 },
+              (_, index) => `#tag${index}`,
+            ),
+          },
+        ],
+      }).expect(400);
+
+      expect(tooManyHashtags.body as ErrorBody).toMatchObject({
+        success: false,
+        error: { code: 'VALIDATION_ERROR' },
+      });
+
+      await postInternal(`/jobs/${job.id}/clips`, {
+        clips: [{ ...baseClip, caption: 'x'.repeat(1001) }],
+      }).expect(400);
+
+      await postInternal(`/jobs/${job.id}/clips`, {
+        clips: [{ ...baseClip, hashtags: [`#${'a'.repeat(31)}`] }],
+      }).expect(400);
+
+      const detailResponse = await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}`))
+        .expect(200);
+
+      expect((detailResponse.body as { data: JobBody }).data.clips).toEqual([]);
+
+      await postInternal(`/jobs/${job.id}/fail`, {
+        message: 'Selesai untuk pengujian.',
+      }).expect(200);
+    } finally {
+      delete process.env.WORKER_URL;
+    }
   });
 
   it('serves a Job thumbnail when one is available', async () => {
