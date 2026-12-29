@@ -43,6 +43,45 @@ enum ClipTemplate {
   title_card
 }
 
+enum CampaignCaptionMode {
+  ai
+  template
+}
+
+enum CampaignCtaTiming {
+  end
+  full
+}
+
+model Campaign {
+  id                 String @id @db.VarChar(12)
+  name               String @db.VarChar(80)
+  brief              String @db.Text
+  minDurationSeconds Int
+  maxDurationSeconds Int
+
+  requiredHashtags String[] @default([])
+
+  captionMode     CampaignCaptionMode @default(ai)
+  captionTemplate String?             @db.Text
+
+  ctaText   String?            @db.VarChar(160)
+  ctaTiming CampaignCtaTiming  @default(end)
+
+  logoFile   String? @db.VarChar(255)
+  posterFile String? @db.VarChar(255)
+
+  hookMaxPercent   Int?
+  postingChecklist String[] @default([])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  jobs Job[]
+
+  @@map("campaigns")
+}
+
 model Job {
   id String @id @db.VarChar(12)
 
@@ -64,6 +103,10 @@ model Job {
   clipTemplate    ClipTemplate @default(none)
   errorMessage    String?
 
+  campaignId       String?   @db.VarChar(12)
+  campaign         Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  campaignSnapshot Json?
+
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   startedAt  DateTime?
@@ -72,6 +115,7 @@ model Job {
   clips Clip[]
 
   @@index([createdAt])
+  @@index([campaignId])
   @@map("jobs")
 }
 

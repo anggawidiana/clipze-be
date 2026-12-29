@@ -18,10 +18,54 @@ const MISSING_JOB_ID = '000000000000';
 const MISSING_CLIP_ID = '00000000-0000-0000-0000-000000000000';
 const INTERNAL_TOKEN = 'e2e-internal-token';
 
+/** Valid 1x1 transparent PNG. */
+const PNG_BUFFER = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+/** Starts with a JPEG SOI/APP0 signature; enough for magic-byte validation. */
+const JPEG_BUFFER = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46,
+]);
+
 interface WorkerRequest {
   method: string | undefined;
   url: string | undefined;
   body: string;
+}
+
+interface JobCampaignBody {
+  id: string | null;
+  name: string;
+  minDurationSeconds: number;
+  maxDurationSeconds: number;
+  requiredHashtags: string[];
+  captionMode: 'ai' | 'template';
+  ctaText: string | null;
+  ctaTiming: 'end' | 'full';
+  hasLogo: boolean;
+  hasPoster: boolean;
+  hookMaxPercent: number | null;
+  postingChecklist: string[];
+}
+
+interface CampaignBody {
+  id: string;
+  name: string;
+  brief: string;
+  minDurationSeconds: number;
+  maxDurationSeconds: number;
+  requiredHashtags: string[];
+  captionMode: 'ai' | 'template';
+  captionTemplate: string | null;
+  ctaText: string | null;
+  ctaTiming: 'end' | 'full';
+  logoUrl: string | null;
+  posterUrl: string | null;
+  hookMaxPercent: number | null;
+  postingChecklist: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 interface JobBody {
@@ -36,6 +80,9 @@ interface JobBody {
   aspectRatio: string | null;
   framingMode: string;
   clipTemplate: string;
+  campaignId: string | null;
+  campaignName: string | null;
+  campaign: JobCampaignBody | null;
   thumbnailUrl: string | null;
   clips: unknown[];
 }
@@ -59,6 +106,7 @@ describe('Jobs (e2e)', () => {
   let workerUrl: string;
   const workerRequests: WorkerRequest[] = [];
   const createdJobIds: string[] = [];
+  const createdCampaignIds: string[] = [];
 
   const apiUrl = (path: string) => `/${env.apiPrefix}${path}`;
   const internalUrl = (path: string) => `/internal${path}`;
@@ -110,12 +158,63 @@ describe('Jobs (e2e)', () => {
 
     if (prisma) {
       await prisma.job.deleteMany({ where: { id: { in: createdJobIds } } });
+      await prisma.campaign.deleteMany({
+        where: { id: { in: createdCampaignIds } },
+      });
     }
 
     await app?.close();
     await new Promise<void>((resolve) => workerServer.close(() => resolve()));
     await rm(dataDir, { recursive: true, force: true });
   });
+
+  async function createCampaign(
+    overrides: {
+      name?: string;
+      brief?: string;
+      ctaText?: string;
+      withAssets?: boolean;
+    } = {},
+  ): Promise<CampaignBody> {
+    const withAssets = overrides.withAssets ?? true;
+    let requestBuilder = request(app.getHttpServer())
+      .post(apiUrl('/campaigns'))
+      .field('name', overrides.name ?? 'David Noah - TikTok only')
+      .field('brief', overrides.brief ?? 'Fokus: podcast.')
+      .field('minDurationSeconds', '30')
+      .field('maxDurationSeconds', '90')
+      .field(
+        'requiredHashtags',
+        JSON.stringify(['#davidnoah', '#fortiscircle']),
+      )
+      .field('captionMode', 'template')
+      .field('captionTemplate', '{hook}\n\nSimak lengkapnya di podcast kami.')
+      .field('ctaText', overrides.ctaText ?? 'Cek Fortis Circle di bio')
+      .field('ctaTiming', 'end')
+      .field('hookMaxPercent', '20')
+      .field(
+        'postingChecklist',
+        JSON.stringify(['Tag akun @davidnoah', 'Pasang link di bio']),
+      );
+
+    if (withAssets) {
+      requestBuilder = requestBuilder
+        .attach('logo', PNG_BUFFER, {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        })
+        .attach('poster', JPEG_BUFFER, {
+          filename: 'poster.jpg',
+          contentType: 'image/jpeg',
+        });
+    }
+
+    const response = await requestBuilder.expect(201);
+    const campaign = (response.body as { data: CampaignBody }).data;
+    createdCampaignIds.push(campaign.id);
+
+    return campaign;
+  }
 
   async function createUrlJob(
     extra: Record<string, unknown> = {},
@@ -184,6 +283,14 @@ describe('Jobs (e2e)', () => {
         response.on('data', (chunk: Buffer) => chunks.push(chunk));
         response.on('end', () => callback(null, Buffer.concat(chunks)));
       });
+  }
+
+  async function listDirNames(path: string): Promise<string[]> {
+    try {
+      return (await readdir(path)).sort();
+    } catch {
+      return [];
+    }
   }
 
   it('creates a Job from a public video URL', async () => {
@@ -410,9 +517,9 @@ describe('Jobs (e2e)', () => {
     });
 
     await expect(stat(jobDirectory)).rejects.toThrow();
-    await expect(
-      prisma.clip.count({ where: { jobId: job.id } }),
-    ).resolves.toBe(0);
+    await expect(prisma.clip.count({ where: { jobId: job.id } })).resolves.toBe(
+      0,
+    );
     await request(app.getHttpServer())
       .get(apiUrl(`/jobs/${job.id}`))
       .expect(404);
@@ -470,9 +577,7 @@ describe('Jobs (e2e)', () => {
       await request(app.getHttpServer())
         .get(apiUrl(`/jobs/${job.id}`))
         .expect(200);
-      await expect(
-        stat(join(dataDir, 'jobs', job.id)),
-      ).resolves.toBeDefined();
+      await expect(stat(join(dataDir, 'jobs', job.id))).resolves.toBeDefined();
 
       await postInternal(`/jobs/${job.id}/fail`, {
         message: 'Dibatalkan untuk pengujian.',
@@ -811,9 +916,7 @@ describe('Jobs (e2e)', () => {
         hashtags: ['#bisnis', '#mindset'],
       });
 
-      const zipResponse = await getZip(`/jobs/${job.id}/download`).expect(
-        200,
-      );
+      const zipResponse = await getZip(`/jobs/${job.id}/download`).expect(200);
       const zipText = (zipResponse.body as Buffer).toString('utf8');
 
       expect(zipText).toContain('captions.txt');
@@ -856,10 +959,7 @@ describe('Jobs (e2e)', () => {
         clips: [
           {
             ...baseClip,
-            hashtags: Array.from(
-              { length: 11 },
-              (_, index) => `#tag${index}`,
-            ),
+            hashtags: Array.from({ length: 11 }, (_, index) => `#tag${index}`),
           },
         ],
       }).expect(400);
@@ -996,6 +1096,7 @@ describe('Jobs (e2e)', () => {
           aspectRatio: null,
           framingMode: 'smart',
           clipTemplate: 'title_card',
+          campaign: null,
         },
       });
 
@@ -1115,6 +1216,443 @@ describe('Jobs (e2e)', () => {
       expect(failed.errorMessage).toBe(
         'Durasi video melebihi batas maksimal 60 menit.',
       );
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
+  it('creates an upload Job with a campaign snapshot and copies campaign assets', async () => {
+    const campaign = await createCampaign();
+
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .field('campaignId', campaign.id)
+      .field('durationSeconds', '30')
+      .field('framingMode', 'smart')
+      .field('clipTemplate', 'title_card')
+      .attach('file', Buffer.from('fake video content'), {
+        filename: 'campaign-source.mp4',
+        contentType: 'video/mp4',
+      })
+      .expect(201);
+
+    const job = (response.body as { data: JobBody }).data;
+    createdJobIds.push(job.id);
+
+    const expectedCampaign: JobCampaignBody = {
+      id: campaign.id,
+      name: 'David Noah - TikTok only',
+      minDurationSeconds: 30,
+      maxDurationSeconds: 90,
+      requiredHashtags: ['#davidnoah', '#fortiscircle'],
+      captionMode: 'template',
+      ctaText: 'Cek Fortis Circle di bio',
+      ctaTiming: 'end',
+      hasLogo: true,
+      hasPoster: true,
+      hookMaxPercent: 20,
+      postingChecklist: ['Tag akun @davidnoah', 'Pasang link di bio'],
+    };
+
+    expect(job).toMatchObject({
+      inputType: 'upload',
+      durationSeconds: null,
+      framingMode: 'smart',
+      clipTemplate: 'title_card',
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+    });
+    expect(job.campaign).toEqual(expectedCampaign);
+    expect(job.campaign).not.toHaveProperty('brief');
+    expect(job.campaign).not.toHaveProperty('captionTemplate');
+    expect(job.campaign).not.toHaveProperty('logoFile');
+    expect(job.campaign).not.toHaveProperty('posterFile');
+    expect(JSON.stringify(job)).not.toContain(dataDir);
+
+    const jobDirectory = join(dataDir, 'jobs', job.id);
+    const sourceStat = await stat(join(jobDirectory, 'source.mp4'));
+    expect(sourceStat.size).toBeGreaterThan(0);
+    const logoStat = await stat(join(jobDirectory, 'campaign-logo.png'));
+    expect(logoStat.size).toBe(PNG_BUFFER.length);
+    const posterStat = await stat(join(jobDirectory, 'campaign-poster.jpg'));
+    expect(posterStat.size).toBe(JPEG_BUFFER.length);
+
+    const detailResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+    const detail = (detailResponse.body as { data: JobBody }).data;
+    expect(detail).toMatchObject({
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+      durationSeconds: null,
+    });
+    expect(detail.campaign).toEqual(expectedCampaign);
+
+    const listResponse = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const listItem = (listResponse.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+    expect(listItem).toMatchObject({
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+      durationSeconds: null,
+    });
+    expect(listItem).not.toHaveProperty('campaign');
+  });
+
+  it('sends the campaign snapshot to the Worker without checklist or storage details', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const campaign = await createCampaign();
+      const job = await createUrlJob({
+        campaignId: campaign.id,
+        durationSeconds: 30,
+        framingMode: 'smart',
+        clipTemplate: 'title_card',
+      });
+      const workerRequest = await waitForWorkerJob(job.id);
+      const payload = JSON.parse(workerRequest.body) as {
+        options: {
+          durationSeconds: number | null;
+          framingMode: string;
+          clipTemplate: string;
+          campaign: Record<string, unknown>;
+        };
+      };
+
+      expect(payload.options).toMatchObject({
+        durationSeconds: null,
+        framingMode: 'smart',
+        clipTemplate: 'title_card',
+      });
+      expect(payload.options.campaign).toEqual({
+        name: 'David Noah - TikTok only',
+        brief: 'Fokus: podcast.',
+        minDurationSeconds: 30,
+        maxDurationSeconds: 90,
+        requiredHashtags: ['#davidnoah', '#fortiscircle'],
+        captionMode: 'template',
+        captionTemplate: '{hook}\n\nSimak lengkapnya di podcast kami.',
+        ctaText: 'Cek Fortis Circle di bio',
+        ctaTiming: 'end',
+        hookMaxPercent: 20,
+        logoFile: 'campaign-logo.png',
+        posterFile: 'campaign-poster.jpg',
+      });
+      expect(payload.options.campaign).not.toHaveProperty('postingChecklist');
+      expect(payload.options.campaign).not.toHaveProperty('campaignId');
+      expect(payload.options.campaign).not.toHaveProperty('version');
+
+      await waitForJobStatus(job.id, 'running');
+      await postInternal(`/jobs/${job.id}/fail`, {
+        message: 'Selesai untuk pengujian.',
+      }).expect(200);
+    } finally {
+      delete process.env.WORKER_URL;
+    }
+  });
+
+  it('keeps non-campaign Jobs backward compatible', async () => {
+    await createCampaign();
+    const job = await createUrlJob({ durationSeconds: 30 });
+
+    expect(job).toMatchObject({
+      campaignId: null,
+      campaignName: null,
+      campaign: null,
+      durationSeconds: 30,
+    });
+
+    const detailResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+    expect((detailResponse.body as { data: JobBody }).data).toMatchObject({
+      campaignId: null,
+      campaignName: null,
+      campaign: null,
+      durationSeconds: 30,
+    });
+
+    const listResponse = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const listItem = (listResponse.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+    expect(listItem).toMatchObject({
+      campaignId: null,
+      campaignName: null,
+      durationSeconds: 30,
+    });
+    expect(listItem).not.toHaveProperty('campaign');
+  });
+
+  it('keeps the campaign snapshot when the campaign is edited or deleted later', async () => {
+    const campaign = await createCampaign();
+    const job = await createUrlJob({ campaignId: campaign.id });
+    const originalCampaign: JobCampaignBody = {
+      id: campaign.id,
+      name: 'David Noah - TikTok only',
+      minDurationSeconds: 30,
+      maxDurationSeconds: 90,
+      requiredHashtags: ['#davidnoah', '#fortiscircle'],
+      captionMode: 'template',
+      ctaText: 'Cek Fortis Circle di bio',
+      ctaTiming: 'end',
+      hasLogo: true,
+      hasPoster: true,
+      hookMaxPercent: 20,
+      postingChecklist: ['Tag akun @davidnoah', 'Pasang link di bio'],
+    };
+
+    await request(app.getHttpServer())
+      .patch(apiUrl(`/campaigns/${campaign.id}`))
+      .field('ctaText', 'CTA diperbarui')
+      .field('requiredHashtags', JSON.stringify(['#barucampaign']))
+      .field('captionMode', 'ai')
+      .field('removePoster', 'true')
+      .attach('logo', JPEG_BUFFER, {
+        filename: 'logo-baru.jpg',
+        contentType: 'image/jpeg',
+      })
+      .expect(200);
+
+    const afterEditResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+    const afterEdit = (afterEditResponse.body as { data: JobBody }).data;
+
+    expect(afterEdit).toMatchObject({
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+    });
+    expect(afterEdit.campaign).toEqual(originalCampaign);
+
+    await request(app.getHttpServer())
+      .delete(apiUrl(`/campaigns/${campaign.id}`))
+      .expect(200);
+
+    const afterDeleteResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+    const afterDelete = (afterDeleteResponse.body as { data: JobBody }).data;
+
+    expect(afterDelete).toMatchObject({
+      campaignId: null,
+      campaignName: campaign.name,
+    });
+    expect(afterDelete.campaign).toEqual({
+      ...originalCampaign,
+      id: null,
+    });
+
+    const listResponse = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const listItem = (listResponse.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+    expect(listItem).toMatchObject({
+      campaignId: null,
+      campaignName: campaign.name,
+    });
+
+    const jobDirectory = join(dataDir, 'jobs', job.id);
+    const logoStat = await stat(join(jobDirectory, 'campaign-logo.png'));
+    expect(logoStat.size).toBe(PNG_BUFFER.length);
+    const posterStat = await stat(join(jobDirectory, 'campaign-poster.jpg'));
+    expect(posterStat.size).toBe(JPEG_BUFFER.length);
+  });
+
+  it('deletes only the Job directory for a campaign Job and leaves the campaign intact', async () => {
+    const campaign = await createCampaign();
+    const job = await createUrlJob({ campaignId: campaign.id });
+    const jobDirectory = join(dataDir, 'jobs', job.id);
+    await mkdir(jobDirectory, { recursive: true });
+
+    await request(app.getHttpServer())
+      .delete(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+
+    await expect(stat(jobDirectory)).rejects.toThrow();
+
+    const campaignResponse = await request(app.getHttpServer())
+      .get(apiUrl(`/campaigns/${campaign.id}`))
+      .expect(200);
+    expect((campaignResponse.body as { data: CampaignBody }).data).toEqual(
+      campaign,
+    );
+    const logoStat = await stat(
+      join(dataDir, 'campaigns', campaign.id, 'logo.png'),
+    );
+    expect(logoStat.size).toBe(PNG_BUFFER.length);
+    const posterStat = await stat(
+      join(dataDir, 'campaigns', campaign.id, 'poster.jpg'),
+    );
+    expect(posterStat.size).toBe(JPEG_BUFFER.length);
+  });
+
+  it('rejects an unknown campaignId without creating a Job or leaving files', async () => {
+    const jobsBefore = await prisma.job.count();
+    const jobDirsBefore = await listDirNames(join(dataDir, 'jobs'));
+    const tempFilesBefore = await listDirNames(join(dataDir, 'tmp'));
+
+    const urlResponse = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .send({
+        sourceUrl: 'https://example.com/video.mp4',
+        campaignId: MISSING_JOB_ID,
+      })
+      .expect(400);
+
+    expect(urlResponse.body as ErrorBody).toEqual({
+      success: false,
+      error: {
+        code: 'CAMPAIGN_NOT_FOUND',
+        message: 'Campaign yang dipilih tidak ditemukan.',
+      },
+    });
+
+    const uploadResponse = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .field('campaignId', MISSING_JOB_ID)
+      .attach('file', Buffer.from('fake video content'), {
+        filename: 'sample.mp4',
+        contentType: 'video/mp4',
+      })
+      .expect(400);
+
+    expect(uploadResponse.body as ErrorBody).toEqual({
+      success: false,
+      error: {
+        code: 'CAMPAIGN_NOT_FOUND',
+        message: 'Campaign yang dipilih tidak ditemukan.',
+      },
+    });
+
+    await expect(prisma.job.count()).resolves.toBe(jobsBefore);
+    await expect(listDirNames(join(dataDir, 'jobs'))).resolves.toEqual(
+      jobDirsBefore,
+    );
+    await expect(listDirNames(join(dataDir, 'tmp'))).resolves.toEqual(
+      tempFilesBefore,
+    );
+  });
+
+  it('rejects a malformed campaignId', async () => {
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .send({
+        sourceUrl: 'https://example.com/video.mp4',
+        campaignId: 'not-valid',
+      })
+      .expect(400);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'campaignId tidak valid.',
+      },
+    });
+  });
+
+  it('fails with CAMPAIGN_ASSET_UNAVAILABLE when a campaign asset is missing on disk', async () => {
+    const campaign = await createCampaign();
+    await rm(join(dataDir, 'campaigns', campaign.id, 'logo.png'));
+    const jobsBefore = await prisma.job.count();
+    const jobDirsBefore = await listDirNames(join(dataDir, 'jobs'));
+
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .send({
+        sourceUrl: 'https://example.com/video.mp4',
+        campaignId: campaign.id,
+      })
+      .expect(500);
+
+    expect(response.body as ErrorBody).toEqual({
+      success: false,
+      error: {
+        code: 'CAMPAIGN_ASSET_UNAVAILABLE',
+        message:
+          'Aset campaign tidak ditemukan di penyimpanan. Perbarui campaign lalu coba lagi.',
+      },
+    });
+
+    await expect(prisma.job.count()).resolves.toBe(jobsBefore);
+    await expect(listDirNames(join(dataDir, 'jobs'))).resolves.toEqual(
+      jobDirsBefore,
+    );
+  });
+
+  it('keeps campaign clip captions intact in Job detail and the ZIP', async () => {
+    process.env.WORKER_URL = workerUrl;
+
+    try {
+      const campaign = await createCampaign();
+      const job = await createUrlJob({ campaignId: campaign.id });
+      await waitForWorkerJob(job.id);
+      await waitForJobStatus(job.id, 'running');
+
+      const jobDirectory = join(dataDir, 'jobs', job.id);
+      await mkdir(jobDirectory, { recursive: true });
+      await writeFile(join(jobDirectory, 'clip-01.mp4'), Buffer.from('clip 1'));
+
+      const caption =
+        'Hook pembuka 🚀\n\nIsi caption dari template.\n\nSumber: https://example.com/video.mp4';
+
+      await postInternal(`/jobs/${job.id}/clips`, {
+        clips: [
+          {
+            order: 1,
+            title: 'Klip campaign',
+            reason: 'Alasan.',
+            caption,
+            hashtags: ['#davidnoah', '#fortiscircle'],
+            score: 9,
+            startSeconds: 0,
+            endSeconds: 20,
+            fileName: 'clip-01.mp4',
+          },
+        ],
+      }).expect(200);
+
+      const detailResponse = await request(app.getHttpServer())
+        .get(apiUrl(`/jobs/${job.id}`))
+        .expect(200);
+      const detail = (
+        detailResponse.body as {
+          data: JobBody & {
+            clips: Array<{
+              caption: string | null;
+              hashtags: string[];
+            }>;
+          };
+        }
+      ).data;
+
+      expect(detail.campaignId).toBe(campaign.id);
+      expect(detail.clips[0]).toMatchObject({
+        caption,
+        hashtags: ['#davidnoah', '#fortiscircle'],
+      });
+
+      const zipResponse = await getZip(`/jobs/${job.id}/download`).expect(200);
+      const zipText = (zipResponse.body as Buffer).toString('utf8');
+
+      expect(zipText).toContain('captions.txt');
+      expect(zipText).toContain(`Job: ${job.id} - Tanpa judul`);
+      expect(zipText).toContain('Klip 01 - Klip campaign (skor 9/10)');
+      expect(zipText).toContain(caption);
+      expect(zipText).toContain('#davidnoah #fortiscircle');
+
+      await postInternal(`/jobs/${job.id}/fail`, {
+        message: 'Selesai untuk pengujian.',
+      }).expect(200);
     } finally {
       delete process.env.WORKER_URL;
     }

@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsUrl, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsUrl, Matches, MaxLength } from 'class-validator';
 import {
   ASPECT_RATIOS,
   CLIP_DURATIONS,
@@ -55,4 +55,9 @@ export class CreateJobDto {
     message: 'clipTemplate harus salah satu dari none atau title_card.',
   })
   clipTemplate?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Matches(/^[a-f0-9]{12}$/, { message: 'campaignId tidak valid.' })
+  campaignId?: string;
 }

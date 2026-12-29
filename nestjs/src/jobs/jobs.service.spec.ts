@@ -5,7 +5,9 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import type { Clip, Job } from '../generated/prisma/client.js';
+import type { Campaign, Clip, Job } from '../generated/prisma/client.js';
+import type { CampaignFilesService } from '../campaigns/campaign-files.service.js';
+import { CampaignAssetMissingError } from '../campaigns/campaign-files.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { JobListQueryDto } from './dto/job-list-query.dto.js';
 import type { JobFilesService } from './job-files.service.js';
@@ -31,6 +33,8 @@ function createJob(overrides: Partial<Job> = {}): Job & { clips: Clip[] } {
     aspectRatio: null,
     framingMode: 'pad',
     clipTemplate: 'none',
+    campaignId: null,
+    campaignSnapshot: null,
     errorMessage: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -38,6 +42,30 @@ function createJob(overrides: Partial<Job> = {}): Job & { clips: Clip[] } {
     finishedAt: null,
     ...overrides,
     clips: [],
+  };
+}
+
+const CAMPAIGN_ID = 'b1c2d3e4f5a6';
+
+function createCampaign(overrides: Partial<Campaign> = {}): Campaign {
+  return {
+    id: CAMPAIGN_ID,
+    name: 'David Noah - TikTok only',
+    brief: 'Fokus: podcast.',
+    minDurationSeconds: 30,
+    maxDurationSeconds: 90,
+    requiredHashtags: ['#davidnoah', '#fortiscircle'],
+    captionMode: 'ai',
+    captionTemplate: null,
+    ctaText: 'Cek Fortis Circle di bio',
+    ctaTiming: 'end',
+    logoFile: 'logo.png',
+    posterFile: 'poster.jpg',
+    hookMaxPercent: 20,
+    postingChecklist: ['Tag akun @davidnoah'],
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
   };
 }
 
@@ -49,6 +77,9 @@ interface PrismaMock {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
+  };
+  campaign: {
+    findUnique: ReturnType<typeof vi.fn>;
   };
   clip: {
     upsert: ReturnType<typeof vi.fn>;
@@ -64,8 +95,15 @@ describe('JobsService', () => {
     moveUploadedFile: ReturnType<typeof vi.fn>;
     removeTempFile: ReturnType<typeof vi.fn>;
     assertStoredFileName: ReturnType<typeof vi.fn>;
+    jobDir: ReturnType<typeof vi.fn>;
   };
-  let queue: { enqueue: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
+  let campaignFiles: {
+    copyAssetToJob: ReturnType<typeof vi.fn>;
+  };
+  let queue: {
+    enqueue: ReturnType<typeof vi.fn>;
+    remove: ReturnType<typeof vi.fn>;
+  };
   let service: JobsService;
 
   beforeEach(() => {
@@ -77,6 +115,9 @@ describe('JobsService', () => {
         findMany: vi.fn(),
         updateMany: vi.fn(),
         deleteMany: vi.fn(),
+      },
+      campaign: {
+        findUnique: vi.fn(),
       },
       clip: {
         upsert: vi.fn(),
@@ -91,12 +132,17 @@ describe('JobsService', () => {
       moveUploadedFile: vi.fn().mockResolvedValue('source.mp4'),
       removeTempFile: vi.fn().mockResolvedValue(undefined),
       assertStoredFileName: vi.fn((fileName: string) => fileName),
+      jobDir: vi.fn((jobId: string) => `C:\\data\\jobs\\${jobId}`),
+    };
+    campaignFiles = {
+      copyAssetToJob: vi.fn().mockResolvedValue(undefined),
     };
     queue = { enqueue: vi.fn(), remove: vi.fn() };
     service = new JobsService(
       prisma as unknown as PrismaService,
       files as unknown as JobFilesService,
       queue as unknown as JobQueueService,
+      campaignFiles as unknown as CampaignFilesService,
     );
   });
 
@@ -238,6 +284,159 @@ describe('JobsService', () => {
         expect.stringMatching(/^[a-f0-9]{12}$/),
       );
     });
+
+    it('creates a non-campaign Job without querying campaigns', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob());
+
+      await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        durationSeconds: 30,
+      });
+
+      expect(prisma.campaign.findUnique).not.toHaveBeenCalled();
+      expect(campaignFiles.copyAssetToJob).not.toHaveBeenCalled();
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            durationSeconds: 30,
+            campaignId: null,
+            campaignSnapshot: undefined,
+          }),
+        }),
+      );
+    });
+
+    it('snapshots the campaign, copies assets, and ignores the duration preset', async () => {
+      const campaign = createCampaign();
+      prisma.campaign.findUnique.mockResolvedValue(campaign);
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob());
+
+      await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        durationSeconds: 30,
+        campaignId: CAMPAIGN_ID,
+      });
+
+      expect(prisma.campaign.findUnique).toHaveBeenCalledWith({
+        where: { id: CAMPAIGN_ID },
+      });
+
+      expect(campaignFiles.copyAssetToJob).toHaveBeenCalledWith(
+        CAMPAIGN_ID,
+        'logo.png',
+        expect.stringMatching(/[\\/]jobs[\\/][a-f0-9]{12}$/),
+        'campaign-logo.png',
+      );
+      expect(campaignFiles.copyAssetToJob).toHaveBeenCalledWith(
+        CAMPAIGN_ID,
+        'poster.jpg',
+        expect.stringMatching(/[\\/]jobs[\\/][a-f0-9]{12}$/),
+        'campaign-poster.jpg',
+      );
+      expect(campaignFiles.copyAssetToJob).toHaveBeenCalledTimes(2);
+
+      const createArg = prisma.job.create.mock.calls[0]?.[0] as {
+        data: {
+          durationSeconds: number | null;
+          campaignId: string | null;
+          campaignSnapshot: Record<string, unknown> | undefined;
+        };
+      };
+
+      expect(createArg.data.durationSeconds).toBeNull();
+      expect(createArg.data.campaignId).toBe(CAMPAIGN_ID);
+      expect(createArg.data.campaignSnapshot).toMatchObject({
+        version: 1,
+        campaignId: CAMPAIGN_ID,
+        name: campaign.name,
+        brief: campaign.brief,
+        minDurationSeconds: 30,
+        maxDurationSeconds: 90,
+        requiredHashtags: ['#davidnoah', '#fortiscircle'],
+        captionMode: 'ai',
+        captionTemplate: null,
+        ctaText: campaign.ctaText,
+        ctaTiming: 'end',
+        hookMaxPercent: 20,
+        postingChecklist: ['Tag akun @davidnoah'],
+        logoFile: 'campaign-logo.png',
+        posterFile: 'campaign-poster.jpg',
+      });
+    });
+
+    it('rejects an unknown campaign before creating the Job directory', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(null);
+      const file = {
+        path: '/tmp/upload',
+        originalname: 'video.mp4',
+        mimetype: 'video/mp4',
+      } as Express.Multer.File;
+
+      const error = await service
+        .create({ campaignId: CAMPAIGN_ID }, file)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as BadRequestException).getResponse()).toMatchObject({
+        code: 'CAMPAIGN_NOT_FOUND',
+        message: 'Campaign yang dipilih tidak ditemukan.',
+      });
+      expect(files.createJobDir).not.toHaveBeenCalled();
+      expect(prisma.job.create).not.toHaveBeenCalled();
+      expect(files.removeTempFile).toHaveBeenCalledWith('/tmp/upload');
+    });
+
+    it('removes the Job directory and returns a clear error when a campaign asset is missing', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(createCampaign());
+      prisma.job.findUnique.mockResolvedValue(null);
+      campaignFiles.copyAssetToJob.mockRejectedValue(
+        new CampaignAssetMissingError(CAMPAIGN_ID, 'logo.png'),
+      );
+
+      const error = await service
+        .create({
+          sourceUrl: 'https://example.com/video.mp4',
+          campaignId: CAMPAIGN_ID,
+        })
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      expect(
+        (error as InternalServerErrorException).getResponse(),
+      ).toMatchObject({
+        code: 'CAMPAIGN_ASSET_UNAVAILABLE',
+        message:
+          'Aset campaign tidak ditemukan di penyimpanan. Perbarui campaign lalu coba lagi.',
+      });
+      expect(prisma.job.create).not.toHaveBeenCalled();
+      expect(files.removeJobDir).toHaveBeenCalledWith(
+        expect.stringMatching(/^[a-f0-9]{12}$/),
+      );
+    });
+
+    it('snapshots a campaign without optional assets as null files', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(
+        createCampaign({ logoFile: null, posterFile: null }),
+      );
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob());
+
+      await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        campaignId: CAMPAIGN_ID,
+      });
+
+      expect(campaignFiles.copyAssetToJob).not.toHaveBeenCalled();
+      const createArg = prisma.job.create.mock.calls[0]?.[0] as {
+        data: { campaignSnapshot: Record<string, unknown> };
+      };
+      expect(createArg.data.campaignSnapshot).toMatchObject({
+        logoFile: null,
+        posterFile: null,
+      });
+    });
   });
 
   describe('findOne', () => {
@@ -316,7 +515,10 @@ describe('JobsService', () => {
     });
 
     it('rejects deleting a running Job without removing anything', async () => {
-      prisma.job.findUnique.mockResolvedValue({ id: JOB_ID, status: 'running' });
+      prisma.job.findUnique.mockResolvedValue({
+        id: JOB_ID,
+        status: 'running',
+      });
 
       const error = await service
         .remove(JOB_ID)

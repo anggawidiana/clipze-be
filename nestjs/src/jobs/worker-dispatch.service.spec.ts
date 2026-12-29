@@ -27,6 +27,8 @@ function createJob(overrides: Partial<Job> = {}): Job {
     aspectRatio: '9:16',
     framingMode: 'pad',
     clipTemplate: 'none',
+    campaignId: null,
+    campaignSnapshot: null,
     errorMessage: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -132,6 +134,7 @@ describe('WorkerDispatchService', () => {
         aspectRatio: '9:16',
         framingMode: 'smart',
         clipTemplate: 'title_card',
+        campaign: null,
       },
     });
 
@@ -139,6 +142,89 @@ describe('WorkerDispatchService', () => {
     await dispatchPromise;
 
     expect(jobs.markError).not.toHaveBeenCalled();
+  });
+
+  it('sends the campaign snapshot options and omits NestJS-only fields', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 202 });
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, registry } = createService(
+      createJob({
+        durationSeconds: null,
+        campaignId: 'b1c2d3e4f5a6',
+        campaignSnapshot: {
+          version: 1,
+          campaignId: 'b1c2d3e4f5a6',
+          name: 'David Noah - TikTok only',
+          brief: 'Fokus: podcast.',
+          minDurationSeconds: 30,
+          maxDurationSeconds: 90,
+          requiredHashtags: ['#davidnoah', '#fortiscircle'],
+          captionMode: 'template',
+          captionTemplate: '{hook}\n\nSimak lengkapnya.',
+          ctaText: 'Cek Fortis Circle di bio',
+          ctaTiming: 'end',
+          hookMaxPercent: 20,
+          postingChecklist: ['Tag akun @davidnoah'],
+          logoFile: 'campaign-logo.png',
+          posterFile: null,
+        },
+      }),
+    );
+
+    const dispatchPromise = service.dispatch(JOB_ID);
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const [, init] = fetchMock.mock.calls[0] as [URL, { body: string }];
+    const payload = JSON.parse(init.body) as {
+      options: {
+        durationSeconds: number | null;
+        campaign: Record<string, unknown> | null;
+      };
+    };
+
+    expect(payload.options.durationSeconds).toBeNull();
+    expect(payload.options.campaign).toEqual({
+      name: 'David Noah - TikTok only',
+      brief: 'Fokus: podcast.',
+      minDurationSeconds: 30,
+      maxDurationSeconds: 90,
+      requiredHashtags: ['#davidnoah', '#fortiscircle'],
+      captionMode: 'template',
+      captionTemplate: '{hook}\n\nSimak lengkapnya.',
+      ctaText: 'Cek Fortis Circle di bio',
+      ctaTiming: 'end',
+      hookMaxPercent: 20,
+      logoFile: 'campaign-logo.png',
+      posterFile: null,
+    });
+    expect(payload.options.campaign).not.toHaveProperty('postingChecklist');
+    expect(payload.options.campaign).not.toHaveProperty('campaignId');
+
+    registry.settle(JOB_ID);
+    await dispatchPromise;
+  });
+
+  it('treats an unparsable campaign snapshot as a non-campaign Job', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 202 });
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, registry } = createService(
+      createJob({ campaignSnapshot: { broken: true } }),
+    );
+
+    const dispatchPromise = service.dispatch(JOB_ID);
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const [, init] = fetchMock.mock.calls[0] as [URL, { body: string }];
+    const payload = JSON.parse(init.body) as {
+      options: { campaign: unknown };
+    };
+
+    expect(payload.options.campaign).toBeNull();
+
+    registry.settle(JOB_ID);
+    await dispatchPromise;
   });
 
   it('marks the Job as error when the Worker rejects the request', async () => {
