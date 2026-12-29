@@ -1,3 +1,8 @@
+import {
+  parseCampaignSnapshot,
+  toJobCampaignResponse,
+  type JobCampaignResponse,
+} from '../campaigns/campaign-snapshot.js';
 import type { Clip, Job } from '../generated/prisma/client.js';
 import {
   jobBaseUrl,
@@ -19,6 +24,8 @@ export interface JobSummaryResponse {
   aspectRatio: string | null;
   framingMode: Job['framingMode'];
   clipTemplate: Job['clipTemplate'];
+  campaignId: string | null;
+  campaignName: string | null;
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -32,6 +39,7 @@ export interface JobDetailResponse extends Omit<
   engine: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  campaign: JobCampaignResponse | null;
   clips: ClipResponse[];
 }
 
@@ -42,6 +50,8 @@ function thumbnailUrl(job: Job): string | null {
 export function toJobSummary(
   job: Job & { _count: { clips: number } },
 ): JobSummaryResponse {
+  const campaignSnapshot = parseCampaignSnapshot(job.campaignSnapshot);
+
   return {
     id: job.id,
     inputType: job.inputType,
@@ -56,6 +66,8 @@ export function toJobSummary(
     aspectRatio: job.aspectRatio,
     framingMode: job.framingMode,
     clipTemplate: job.clipTemplate,
+    campaignId: job.campaignId,
+    campaignName: campaignSnapshot?.name ?? null,
     errorMessage: job.errorMessage,
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
@@ -64,6 +76,8 @@ export function toJobSummary(
 }
 
 export function toJobDetail(job: Job & { clips: Clip[] }): JobDetailResponse {
+  const campaignSnapshot = parseCampaignSnapshot(job.campaignSnapshot);
+
   return {
     id: job.id,
     inputType: job.inputType,
@@ -78,12 +92,15 @@ export function toJobDetail(job: Job & { clips: Clip[] }): JobDetailResponse {
     aspectRatio: job.aspectRatio,
     framingMode: job.framingMode,
     clipTemplate: job.clipTemplate,
+    campaignId: job.campaignId,
+    campaignName: campaignSnapshot?.name ?? null,
     errorMessage: job.errorMessage,
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
     engine: job.engine,
     startedAt: job.startedAt?.toISOString() ?? null,
     finishedAt: job.finishedAt?.toISOString() ?? null,
+    campaign: toJobCampaignResponse(job.campaignId, campaignSnapshot),
     clips: job.clips.map(toClipResponse),
   };
 }

@@ -67,6 +67,11 @@ def remove_temp_files(job_dir: Path) -> None:
             if path.is_file():
                 path.unlink(missing_ok=True)
 
+    for pattern in (".overlay-*.png", ".banner-*.png"):
+        for path in job_dir.glob(pattern):
+            if path.is_file():
+                path.unlink(missing_ok=True)
+
 
 def remove_partial_outputs(job_dir: Path) -> None:
     for path in job_dir.glob("clip-*.mp4"):

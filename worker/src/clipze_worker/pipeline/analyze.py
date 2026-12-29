@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import unicodedata
 from bisect import bisect_left
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +16,7 @@ from ..errors import (
     NoClipAboveThresholdError,
     NoSpeechError,
 )
+from ..models import CampaignOptions
 from ..progress import ProgressReporter
 from .adapters import LlmClient
 from .types import ClipCandidate, Transcript, TranscriptSegment
@@ -70,8 +73,29 @@ class AnalysisStats:
     invalid_items: int = 0
 
 
+@dataclass(frozen=True)
+class DurationRule:
+    min_duration: float
+    max_duration: float
+    strict: bool = False
+
+
 def duration_range(seconds: int | None) -> tuple[float, float]:
     return DURATION_RANGES.get(seconds, DURATION_RANGES[None])
+
+
+def resolve_duration(
+    duration_option: int | None, campaign: CampaignOptions | None
+) -> DurationRule:
+    if campaign is not None:
+        return DurationRule(
+            min_duration=float(campaign.minDurationSeconds),
+            max_duration=float(campaign.maxDurationSeconds),
+            strict=True,
+        )
+
+    min_duration, max_duration = duration_range(duration_option)
+    return DurationRule(min_duration=min_duration, max_duration=max_duration)
 
 
 def build_system_prompt(
@@ -79,6 +103,10 @@ def build_system_prompt(
     max_duration: float,
     *,
     include_hook_title: bool = False,
+    brief: str | None = None,
+    strict_duration: bool = False,
+    caption_mode: str = "ai",
+    required_hashtags: tuple[str, ...] | list[str] = (),
 ) -> str:
     if include_hook_title:
         format_line = (
@@ -130,6 +158,51 @@ def build_system_prompt(
         "tag umum relevan; tanpa duplikat, tanpa tag menyesatkan, maksimal "
         f"{MAX_HASHTAGS} tag.\n"
     )
+    brief_block = ""
+
+    if isinstance(brief, str) and brief.strip():
+        brief_block = (
+            "Konteks campaign (arahan editorial pengguna; ikuti selama tidak "
+            "bertentangan dengan aturan format, validitas, dan skema JSON di "
+            'atas):\n"""\n'
+            f"{brief.strip()}\n"
+            '"""\n'
+            "Brief di atas hanya mengarahkan pemilihan momen dan penulisan "
+            "title, hook_title, caption, hashtags, serta reason; jangan "
+            "mengubah format balasan, bahasa, skema JSON, atau aturan skor.\n"
+        )
+
+    required_hashtag_tokens = [
+        tag.strip() if tag.strip().startswith("#") else f"#{tag.strip()}"
+        for tag in required_hashtags
+        if isinstance(tag, str) and tag.strip()
+    ]
+    required_hashtag_block = ""
+
+    if required_hashtag_tokens:
+        required_hashtag_block = (
+            "- Hashtag wajib yang harus ada di setiap klip: "
+            f"{' '.join(required_hashtag_tokens)} (jangan diulang).\n"
+        )
+
+    template_block = ""
+
+    if caption_mode == "template":
+        template_block = (
+            "- Caption akhir memakai template campaign; fokus pada pemilihan "
+            "momen dan hashtag yang relevan.\n"
+        )
+
+    if strict_duration:
+        duration_rule = (
+            f"- Durasi klip WAJIB {min_duration:.0f}-{max_duration:.0f} detik, "
+            "tanpa toleransi; klip di luar rentang akan ditolak.\n"
+        )
+    else:
+        duration_rule = (
+            f"- Durasi klip harus sekitar {min_duration:.0f}-"
+            f"{max_duration:.0f} detik.\n"
+        )
 
     return (
         "Anda adalah editor video profesional. Tugas Anda memilih momen "
@@ -137,6 +210,7 @@ def build_system_prompt(
         "yang berpotensi viral.\n"
         "Balas HANYA dengan JSON valid tanpa penjelasan tambahan.\n"
         f"{format_line}"
+        f"{brief_block}"
         "Aturan:\n"
         f"- Pilih paling banyak {MAX_CLIPS_PER_CHUNK} klip terbaik dari "
         "potongan transkrip ini.\n"
@@ -146,13 +220,14 @@ def build_system_prompt(
         "sama; pilih momen yang benar-benar berbeda.\n"
         "- start_id dan end_id harus id segmen yang ada pada transkrip.\n"
         "- start_id harus kurang dari atau sama dengan end_id.\n"
-        f"- Durasi klip harus sekitar {min_duration:.0f}-"
-        f"{max_duration:.0f} detik.\n"
+        f"{duration_rule}"
         "- Pilih momen yang utuh secara makna, punya pembuka dan penutup "
         "yang jelas, dan menarik untuk penonton baru.\n"
         f"- title dalam Bahasa Indonesia, maksimal {MAX_TITLE_CHARS} karakter.\n"
         f"{hook_rules}"
         f"{caption_rules}"
+        f"{template_block}"
+        f"{required_hashtag_block}"
         f"- reason dalam Bahasa Indonesia, maksimal {MAX_REASON_CHARS} "
         "karakter, jelaskan kenapa momen ini menarik.\n"
         "- score berupa bilangan bulat 1-10. Nilai apa adanya, jangan "
@@ -231,10 +306,22 @@ def build_user_prompt(
     source_duration: float,
     min_duration: float,
     max_duration: float,
+    *,
+    strict_duration: bool = False,
 ) -> str:
+    if strict_duration:
+        target_line = (
+            "Target durasi klip (WAJIB, di luar rentang akan ditolak): "
+            f"{min_duration:.0f}-{max_duration:.0f} detik."
+        )
+    else:
+        target_line = (
+            f"Target durasi klip: {min_duration:.0f}-{max_duration:.0f} detik."
+        )
+
     lines = [
         f"Durasi video: {source_duration:.1f} detik.",
-        f"Target durasi klip: {min_duration:.0f}-{max_duration:.0f} detik.",
+        target_line,
         "Transkrip (format [id] (mulai-akhir) teks):",
     ]
     lines.extend(_format_segment(segment) for segment in chunk)
@@ -276,20 +363,38 @@ def analyze_transcript(
     progress: ProgressReporter,
     *,
     include_hook_title: bool = False,
+    campaign: CampaignOptions | None = None,
 ) -> list[ClipCandidate]:
     progress.report("analyze", 0.0)
 
     if not transcript.segments:
         raise NoSpeechError()
 
-    min_duration, max_duration = duration_range(duration_option)
+    duration_rule = resolve_duration(duration_option, campaign)
+    min_duration = duration_rule.min_duration
+    max_duration = duration_rule.max_duration
+    strict_duration = duration_rule.strict
+    effective_hook_title = include_hook_title or (
+        campaign is not None
+        and campaign.captionMode == "template"
+        and campaign.captionTemplate is not None
+        and "{hook}" in campaign.captionTemplate
+    )
     chunks = build_transcript_chunks(transcript.segments, settings.llm_chunk_chars)
     system_prompt = build_system_prompt(
         min_duration,
         max_duration,
-        include_hook_title=include_hook_title,
+        include_hook_title=effective_hook_title,
+        brief=campaign.brief if campaign is not None else None,
+        strict_duration=strict_duration,
+        caption_mode=campaign.captionMode if campaign is not None else "ai",
+        required_hashtags=(
+            tuple(campaign.requiredHashtags) if campaign is not None else ()
+        ),
     )
-    response_schema = build_clip_response_schema(include_hook_title=include_hook_title)
+    response_schema = build_clip_response_schema(
+        include_hook_title=effective_hook_title
+    )
     word_starts = tuple(word.start for word in transcript.words)
     word_ends = tuple(word.end for word in transcript.words)
 
@@ -301,7 +406,11 @@ def analyze_transcript(
             raise Cancelled()
 
         user_prompt = build_user_prompt(
-            chunk, transcript.duration, min_duration, max_duration
+            chunk,
+            transcript.duration,
+            min_duration,
+            max_duration,
+            strict_duration=strict_duration,
         )
 
         try:
@@ -343,7 +452,9 @@ def analyze_transcript(
                 transcript.duration,
                 min_duration,
                 max_duration,
-                include_hook_title=include_hook_title,
+                include_hook_title=effective_hook_title,
+                campaign=campaign,
+                strict_duration=strict_duration,
             )
 
             if candidate is None:
@@ -385,6 +496,8 @@ def _candidate_from_item(
     max_duration: float,
     *,
     include_hook_title: bool = False,
+    campaign: CampaignOptions | None = None,
+    strict_duration: bool = False,
 ) -> ClipCandidate | None:
     if not isinstance(item, dict):
         return None
@@ -414,6 +527,7 @@ def _candidate_from_item(
         source_duration,
         min_duration,
         max_duration,
+        strict=strict_duration,
     )
 
     if fitted is None:
@@ -425,8 +539,18 @@ def _candidate_from_item(
     hook_title = (
         _coerce_hook_title(item.get("hook_title")) if include_hook_title else None
     )
-    caption = _coerce_caption(item.get("caption"))
+
+    if campaign is not None and campaign.captionMode == "template":
+        caption = render_caption_template(
+            campaign.captionTemplate or "", hook_title, title
+        )
+    else:
+        caption = _coerce_caption(item.get("caption"))
+
     hashtags = _coerce_hashtags(item.get("hashtags"))
+
+    if campaign is not None and campaign.requiredHashtags:
+        hashtags = merge_required_hashtags(campaign.requiredHashtags, hashtags)
 
     return ClipCandidate(
         start=start,
@@ -449,6 +573,8 @@ def _fit_range(
     source_duration: float,
     min_duration: float,
     max_duration: float,
+    *,
+    strict: bool = False,
 ) -> tuple[float, float] | None:
     start = _snap_start(segments[start_id].start, word_starts)
     end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
@@ -474,11 +600,17 @@ def _fit_range(
         end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
         duration = end - start
 
-    if duration < min_duration * LOW_TOLERANCE:
-        return None
+    if strict:
+        epsilon = 1e-6
 
-    if duration > max_duration * HIGH_TOLERANCE:
-        return None
+        if duration < min_duration - epsilon or duration > max_duration + epsilon:
+            return None
+    else:
+        if duration < min_duration * LOW_TOLERANCE:
+            return None
+
+        if duration > max_duration * HIGH_TOLERANCE:
+            return None
 
     if start < 0 or end <= start:
         return None
@@ -685,3 +817,81 @@ def _coerce_hashtags(value: object) -> tuple[str, ...]:
             break
 
     return tuple(hashtags)
+
+
+def render_caption_template(
+    template: str,
+    hook_title: str | None,
+    title: str | None,
+) -> str | None:
+    """Render a campaign caption template without altering emoji or newlines."""
+
+    if not isinstance(template, str):
+        return None
+
+    text = template.replace("\r\n", "\n").replace("\r", "\n")
+    kept: list[str] = []
+
+    for character in text:
+        if character in {"\n", "\t"}:
+            kept.append(character)
+            continue
+
+        if unicodedata.category(character) == "Cc":
+            continue
+
+        kept.append(character)
+
+    text = "".join(kept)
+    replacement = ""
+
+    if isinstance(hook_title, str):
+        replacement = " ".join(hook_title.split()).strip()
+
+    if not replacement:
+        replacement = _coerce_text(title, MAX_TITLE_CHARS) or ""
+
+    if "{hook}" in text:
+        if replacement:
+            text = text.replace("{hook}", replacement)
+        else:
+            text = re.sub(r"[ \t]*\{hook\}[ \t]*", " ", text)
+            text = re.sub(r"[ \t]{2,}", " ", text)
+            text = re.sub(r"[ \t]+\n", "\n", text)
+            text = re.sub(r"\n[ \t]+", "\n", text)
+
+    text = text.strip()
+
+    if not text or not any(character.isalnum() for character in text):
+        return None
+
+    return text
+
+
+def merge_required_hashtags(
+    required: Sequence[str], ai_tags: Sequence[str]
+) -> tuple[str, ...]:
+    """Put campaign-required hashtags first, then AI tags without duplicates."""
+
+    ai = tuple(ai_tags)
+    normalized_required = _coerce_hashtags(list(required))
+
+    if not normalized_required:
+        return ai
+
+    merged = list(normalized_required)
+    seen = {tag.lower() for tag in merged}
+
+    for tag in ai:
+        if len(merged) >= MAX_HASHTAGS:
+            break
+
+        lowered = tag.lower()
+
+        if lowered in seen:
+            continue
+
+        seen.add(lowered)
+        merged.append(tag)
+
+    return tuple(merged[:MAX_HASHTAGS])

@@ -83,6 +83,7 @@ def test_render_clips_smart_passes_plan_and_progress(
         cancel,
         on_fraction=None,
         framing=None,
+        overlays=(),
     ):
         render_calls.append((start, end, width, height, framing))
         on_fraction(0.5)
@@ -152,6 +153,7 @@ def test_render_clips_smart_falls_back_to_pad_when_planning_fails(
         cancel,
         on_fraction=None,
         framing=None,
+        overlays=(),
     ):
         captured["framing"] = framing
         on_fraction(1.0)
@@ -212,6 +214,7 @@ def test_render_clips_pad_mode_skips_detection(settings, tmp_path, monkeypatch) 
         cancel,
         on_fraction=None,
         framing=None,
+        overlays=(),
     ):
         captured["framing"] = framing
         destination.write_bytes(b"clip")
@@ -267,6 +270,7 @@ def test_render_clips_smart_without_source_dimensions_uses_pad(
         cancel,
         on_fraction=None,
         framing=None,
+        overlays=(),
     ):
         captured["framing"] = framing
         destination.write_bytes(b"clip")
@@ -336,11 +340,13 @@ def test_render_clips_title_card_creates_overlay_and_cleans_it_up(
         cancel,
         on_fraction=None,
         framing=None,
-        overlay_image=None,
-        overlay_y=None,
+        overlays=(),
     ):
         render_calls.append(
-            (overlay_image is not None and overlay_image.exists(), overlay_y)
+            (
+                bool(overlays) and all(overlay.path.exists() for overlay in overlays),
+                overlays[0].y if overlays else None,
+            )
         )
         destination.write_bytes(b"clip")
         if on_fraction:
@@ -460,7 +466,7 @@ def test_render_clips_without_template_does_not_create_overlay(
     )
 
     assert calls
-    assert "overlay_image" not in calls[0]
+    assert calls[0]["overlays"] == []
     assert list(job_dir.glob(".banner-*")) == []
 
 
@@ -537,4 +543,320 @@ def test_render_clips_title_card_banner_error_becomes_render_error(
             clip_template="title_card",
         )
 
+    assert list(job_dir.glob(".banner-*")) == []
+
+
+def make_campaign(**overrides: object):
+    from clipze_worker.models import CampaignOptions
+
+    data: dict[str, object] = {
+        "name": "Campaign",
+        "brief": "Brief",
+        "minDurationSeconds": 5,
+        "maxDurationSeconds": 30,
+    }
+    data.update(overrides)
+    return CampaignOptions(**data)
+
+
+def test_render_clips_campaign_orders_overlays_and_applies_timings(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.overlays import OverlaySpec
+    from clipze_worker.pipeline.title_card import TitleCardOverlay
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "campaign-logo.png").write_bytes(b"logo")
+    (job_dir / "campaign-poster.png").write_bytes(b"poster")
+    candidate = ClipCandidate(
+        start=0.0,
+        end=10.0,
+        title="Judul",
+        reason=None,
+        score=8,
+        hook_title="Hook keren",
+    )
+    campaign = make_campaign(
+        minDurationSeconds=5,
+        maxDurationSeconds=30,
+        ctaText="Cek bio",
+        ctaTiming="end",
+        hookMaxPercent=20,
+        logoFile="campaign-logo.png",
+        posterFile="campaign-poster.png",
+    )
+    captured: list[list[OverlaySpec]] = []
+    cta_paths: list[Path] = []
+
+    def fake_banner(text, width, height, destination):
+        destination.write_bytes(b"banner")
+        return TitleCardOverlay(path=destination, y=230)
+
+    def fake_cta(text, width, height, destination, **kwargs):
+        destination.write_bytes(b"cta")
+        cta_paths.append(destination)
+        return OverlaySpec(path=destination, x=0, y=0)
+
+    def fake_render_clip(
+        settings,
+        source,
+        destination,
+        start,
+        end,
+        width,
+        height,
+        cancel,
+        on_fraction=None,
+        framing=None,
+        overlays=(),
+    ):
+        assert all(overlay.path.exists() for overlay in overlays)
+        captured.append(list(overlays))
+        destination.write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "YuNetFaceDetector", lambda *a, **k: object())
+    monkeypatch.setattr(render, "detect_logo_corner", lambda *a, **k: "left")
+    monkeypatch.setattr(render, "render_title_card_png", fake_banner)
+    monkeypatch.setattr(render, "render_cta_png", fake_cta)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    rendered, _ = render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        framing_mode="pad",
+        clip_template="title_card",
+        campaign=campaign,
+    )
+
+    assert len(rendered) == 1
+    assert len(captured) == 1
+    overlays = captured[0]
+    assert len(overlays) == 4
+    assert overlays[0].y == 230
+    assert overlays[0].enable == "lt(t,2.000)"
+    assert overlays[1].path == job_dir / "campaign-logo.png"
+    assert (overlays[1].x, overlays[1].y) == (43, 43)
+    assert overlays[1].fit == "logo"
+    assert overlays[1].enable is None
+    assert overlays[2].path == job_dir / "campaign-poster.png"
+    assert overlays[2].fit == "fullscreen"
+    assert overlays[2].enable == "gte(t,6.000)"
+    assert overlays[3].path == cta_paths[0]
+    assert overlays[3].enable == "gte(t,6.000)"
+    assert cta_paths and not cta_paths[0].exists()
+    assert list(job_dir.glob(".banner-*")) == []
+    assert list(job_dir.glob(".overlay-*")) == []
+    assert (job_dir / "campaign-logo.png").exists()
+    assert (job_dir / "campaign-poster.png").exists()
+
+
+def test_render_clips_campaign_cta_full_and_no_hook_limit(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.overlays import OverlaySpec
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    candidate = ClipCandidate(start=0.0, end=10.0, title="Judul", reason=None, score=8)
+    campaign = make_campaign(ctaText="Cek bio", ctaTiming="full")
+    captured: list[list[OverlaySpec]] = []
+
+    def fail_detector(*args, **kwargs):
+        raise AssertionError("detektor tidak boleh dibuat tanpa logo/smart")
+
+    def fake_cta(text, width, height, destination, **kwargs):
+        destination.write_bytes(b"cta")
+        return OverlaySpec(path=destination, x=0, y=0)
+
+    def fake_render_clip(
+        settings,
+        source,
+        destination,
+        start,
+        end,
+        width,
+        height,
+        cancel,
+        on_fraction=None,
+        framing=None,
+        overlays=(),
+    ):
+        captured.append(list(overlays))
+        destination.write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "YuNetFaceDetector", fail_detector)
+    monkeypatch.setattr(render, "render_cta_png", fake_cta)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        framing_mode="pad",
+        campaign=campaign,
+    )
+
+    assert len(captured[0]) == 1
+    assert captured[0][0].enable is None
+
+
+def test_render_clips_campaign_poster_and_cta_full_for_short_clip(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.overlays import OverlaySpec
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "campaign-poster.png").write_bytes(b"poster")
+    candidate = ClipCandidate(start=0.0, end=3.0, title="Judul", reason=None, score=8)
+    campaign = make_campaign(
+        posterFile="campaign-poster.png", ctaText="Cek bio", ctaTiming="end"
+    )
+    captured: list[list[OverlaySpec]] = []
+
+    def fake_cta(text, width, height, destination, **kwargs):
+        destination.write_bytes(b"cta")
+        return OverlaySpec(path=destination, x=0, y=0)
+
+    def fake_render_clip(*args, overlays=(), **kwargs):
+        captured.append(list(overlays))
+        args[2].write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "render_cta_png", fake_cta)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        framing_mode="pad",
+        campaign=campaign,
+    )
+
+    assert [overlay.enable for overlay in captured[0]] == [None, None]
+
+
+def test_render_clips_campaign_missing_logo_raises_and_cleans_temp(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.errors import RenderError
+    from clipze_worker.pipeline.overlays import OverlaySpec
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    campaign = make_campaign(logoFile="campaign-logo.png", ctaText="Cek bio")
+    cta_paths: list[Path] = []
+
+    def fake_cta(text, width, height, destination, **kwargs):
+        destination.write_bytes(b"cta")
+        cta_paths.append(destination)
+        return OverlaySpec(path=destination, x=0, y=0)
+
+    monkeypatch.setattr(render, "render_cta_png", fake_cta)
+    monkeypatch.setattr(render, "YuNetFaceDetector", lambda *a, **k: object())
+
+    with pytest.raises(RenderError, match="logo campaign"):
+        render.render_clips(
+            settings,
+            make_source(source_path),
+            [make_candidate()],
+            "9:16",
+            job_dir,
+            threading.Event(),
+            StubProgress(),
+            framing_mode="pad",
+            campaign=campaign,
+        )
+
+    assert cta_paths and not cta_paths[0].exists()
+    assert list(job_dir.glob(".overlay-*")) == []
+
+
+def test_render_clips_campaign_missing_poster_raises_and_cleans_temp(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.errors import RenderError
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    campaign = make_campaign(posterFile="campaign-poster.png")
+
+    with pytest.raises(RenderError, match="poster campaign"):
+        render.render_clips(
+            settings,
+            make_source(source_path),
+            [make_candidate()],
+            "9:16",
+            job_dir,
+            threading.Event(),
+            StubProgress(),
+            framing_mode="pad",
+            campaign=campaign,
+        )
+
+
+def test_render_clips_campaign_cancelled_propagates_and_cleans_temp(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.errors import Cancelled
+    from clipze_worker.pipeline.overlays import OverlaySpec
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    cancel = threading.Event()
+    cancel.set()
+    campaign = make_campaign(ctaText="Cek bio")
+
+    def fake_cta(text, width, height, destination, **kwargs):
+        destination.write_bytes(b"cta")
+        return OverlaySpec(path=destination, x=0, y=0)
+
+    monkeypatch.setattr(render, "render_cta_png", fake_cta)
+
+    with pytest.raises(Cancelled):
+        render.render_clips(
+            settings,
+            make_source(source_path),
+            [make_candidate()],
+            "9:16",
+            job_dir,
+            cancel,
+            StubProgress(),
+            framing_mode="pad",
+            campaign=campaign,
+        )
+
+    assert list(job_dir.glob(".overlay-*")) == []
     assert list(job_dir.glob(".banner-*")) == []

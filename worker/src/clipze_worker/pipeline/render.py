@@ -6,10 +6,23 @@ from pathlib import Path
 
 from ..config import Settings
 from ..errors import Cancelled, JobAborted, RenderError, WorkerError
+from ..models import CampaignCtaTiming, CampaignOptions
 from ..paths import remove_partial_outputs
 from ..progress import ProgressReporter
 from .faces import YuNetFaceDetector
+from .logo_placement import detect_logo_corner, logo_overlay_position
 from .media import create_thumbnail, render_clip, verify_rendered_clip
+from .overlays import (
+    CTA_END_SECONDS,
+    POSTER_END_SECONDS,
+    OverlayError,
+    OverlaySpec,
+    enable_from,
+    enable_until,
+    end_window_start,
+    hook_window_seconds,
+    render_cta_png,
+)
 from .reframe import plan_clip_framing
 from .title_card import (
     TitleCardError,
@@ -28,6 +41,14 @@ ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
 DEFAULT_ASPECT = "9:16"
 THUMBNAIL_FILE_NAME = "thumbnail.jpg"
 SMART_PLANNING_SHARE = 0.15
+OVERLAY_TEMP_PATTERNS = (".banner-*.png", ".overlay-*.png")
+
+
+def _cleanup_overlay_temp_files(job_dir: Path) -> None:
+    for pattern in OVERLAY_TEMP_PATTERNS:
+        for path in job_dir.glob(pattern):
+            if path.is_file():
+                path.unlink(missing_ok=True)
 
 
 def render_clips(
@@ -40,6 +61,7 @@ def render_clips(
     progress: ProgressReporter,
     framing_mode: str | None = None,
     clip_template: str | None = None,
+    campaign: CampaignOptions | None = None,
 ) -> tuple[list[RenderedClip], str]:
     if not candidates:
         raise RenderError()
@@ -50,11 +72,44 @@ def render_clips(
     total = len(candidates)
     rendered: list[RenderedClip] = []
     detector: YuNetFaceDetector | None = None
+    has_logo = campaign is not None and bool(campaign.logoFile)
+    cta_spec: OverlaySpec | None = None
 
-    if framing_mode == "smart" and source.width and source.height:
+    if (framing_mode == "smart" or has_logo) and source.width and source.height:
         detector = YuNetFaceDetector(settings.reframe_face_model_path)
 
     try:
+        if campaign is not None and campaign.ctaText:
+            try:
+                cta_spec = render_cta_png(
+                    campaign.ctaText,
+                    width,
+                    height,
+                    job_dir / ".overlay-cta.png",
+                )
+            except OverlayError as error:
+                logger.warning("Gagal membuat overlay CTA: %s", error)
+                raise RenderError() from error
+
+        logo_path: Path | None = None
+        poster_path: Path | None = None
+
+        if campaign is not None and campaign.logoFile:
+            logo_path = job_dir / campaign.logoFile
+
+            if not logo_path.is_file():
+                raise RenderError(
+                    "Aset logo campaign tidak ditemukan saat merender video."
+                )
+
+        if campaign is not None and campaign.posterFile:
+            poster_path = job_dir / campaign.posterFile
+
+            if not poster_path.is_file():
+                raise RenderError(
+                    "Aset poster campaign tidak ditemukan saat merender video."
+                )
+
         for index, candidate in enumerate(candidates):
             if cancel.is_set():
                 raise Cancelled()
@@ -67,11 +122,17 @@ def render_clips(
             if end <= start:
                 raise RenderError()
 
+            clip_duration = end - start
             clip_report = _clip_progress(progress, index, total)
             framing = None
             render_report = clip_report
 
-            if detector is not None and source.width and source.height:
+            if (
+                framing_mode == "smart"
+                and detector is not None
+                and source.width
+                and source.height
+            ):
                 framing = plan_clip_framing(
                     settings,
                     source.path,
@@ -93,6 +154,7 @@ def render_clips(
                 if template == "title_card"
                 else None
             )
+            overlays: list[OverlaySpec] = []
 
             try:
                 if banner_path is not None:
@@ -101,7 +163,7 @@ def render_clips(
                     )
 
                     try:
-                        overlay = render_title_card_png(
+                        title_overlay = render_title_card_png(
                             text, width, height, banner_path
                         )
                     except TitleCardError as error:
@@ -112,36 +174,104 @@ def render_clips(
                         )
                         raise RenderError() from error
 
-                    render_clip(
-                        settings,
-                        source.path,
-                        destination,
-                        start,
-                        end,
-                        width,
-                        height,
-                        cancel,
-                        render_report,
-                        framing=framing,
-                        overlay_image=overlay.path,
-                        overlay_y=overlay.y,
+                    title_enable = None
+
+                    if campaign is not None and campaign.hookMaxPercent is not None:
+                        hook_seconds = hook_window_seconds(
+                            clip_duration, campaign.hookMaxPercent
+                        )
+
+                        if hook_seconds < clip_duration - 1e-6:
+                            title_enable = enable_until(hook_seconds)
+
+                    overlays.append(
+                        OverlaySpec(
+                            path=title_overlay.path,
+                            x=0,
+                            y=title_overlay.y,
+                            enable=title_enable,
+                        )
                     )
-                else:
-                    render_clip(
-                        settings,
-                        source.path,
-                        destination,
-                        start,
-                        end,
-                        width,
-                        height,
-                        cancel,
-                        render_report,
-                        framing=framing,
+
+                if logo_path is not None and campaign is not None:
+                    corner = "right"
+
+                    if detector is not None and source.width and source.height:
+                        corner = detect_logo_corner(
+                            settings,
+                            source.path,
+                            source.width,
+                            source.height,
+                            start,
+                            end,
+                            framing,
+                            width,
+                            height,
+                            detector,
+                            cancel,
+                        )
+
+                    logo_x, logo_y = logo_overlay_position(corner, width)
+                    overlays.append(
+                        OverlaySpec(
+                            path=logo_path,
+                            x=logo_x,
+                            y=logo_y,
+                            enable=None,
+                            fit="logo",
+                        )
                     )
+
+                if poster_path is not None:
+                    poster_start = end_window_start(clip_duration, POSTER_END_SECONDS)
+                    poster_enable = (
+                        enable_from(poster_start) if poster_start > 0 else None
+                    )
+                    overlays.append(
+                        OverlaySpec(
+                            path=poster_path,
+                            x=0,
+                            y=0,
+                            enable=poster_enable,
+                            fit="fullscreen",
+                        )
+                    )
+
+                if cta_spec is not None and campaign is not None:
+                    cta_enable = None
+
+                    if campaign.ctaTiming is not CampaignCtaTiming.full:
+                        cta_start = end_window_start(clip_duration, CTA_END_SECONDS)
+
+                        if cta_start > 0:
+                            cta_enable = enable_from(cta_start)
+
+                    overlays.append(
+                        OverlaySpec(
+                            path=cta_spec.path,
+                            x=0,
+                            y=0,
+                            enable=cta_enable,
+                        )
+                    )
+
+                render_clip(
+                    settings,
+                    source.path,
+                    destination,
+                    start,
+                    end,
+                    width,
+                    height,
+                    cancel,
+                    render_report,
+                    framing=framing,
+                    overlays=overlays,
+                )
             finally:
                 if banner_path is not None:
                     banner_path.unlink(missing_ok=True)
+
             verify_rendered_clip(
                 settings,
                 destination,
@@ -185,6 +315,8 @@ def render_clips(
         logger.exception("Render klip gagal karena kesalahan tak terduga.")
         remove_partial_outputs(job_dir)
         raise RenderError() from None
+    finally:
+        _cleanup_overlay_temp_files(job_dir)
 
 
 def _clip_progress(progress: ProgressReporter, index: int, total: int):

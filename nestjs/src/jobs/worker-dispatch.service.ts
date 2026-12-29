@@ -1,4 +1,9 @@
 import { forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  parseCampaignSnapshot,
+  toWorkerCampaignPayload,
+  type WorkerCampaignPayload,
+} from '../campaigns/campaign-snapshot.js';
 import { env } from '../config/env.js';
 import type { Job } from '../generated/prisma/client.js';
 import {
@@ -32,6 +37,7 @@ export interface WorkerJobPayload {
     aspectRatio: string | null;
     framingMode: Job['framingMode'];
     clipTemplate: Job['clipTemplate'];
+    campaign: WorkerCampaignPayload | null;
   };
 }
 
@@ -135,6 +141,8 @@ export class WorkerDispatchService {
   }
 
   private buildPayload(job: Job): WorkerJobPayload {
+    const campaignSnapshot = parseCampaignSnapshot(job.campaignSnapshot);
+
     return {
       jobId: job.id,
       inputType: job.inputType,
@@ -148,6 +156,9 @@ export class WorkerDispatchService {
         aspectRatio: job.aspectRatio,
         framingMode: job.framingMode,
         clipTemplate: job.clipTemplate,
+        campaign: campaignSnapshot
+          ? toWorkerCampaignPayload(campaignSnapshot)
+          : null,
       },
     };
   }

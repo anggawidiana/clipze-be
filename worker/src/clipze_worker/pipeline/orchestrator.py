@@ -28,20 +28,43 @@ MAX_CALLBACK_CAPTION_CHARS = 1000
 SOURCE_CREDIT_PREFIX = "\n\nSumber: "
 
 
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _truncate_utf16(text: str, max_units: int) -> str:
+    if max_units <= 0:
+        return ""
+
+    units = 0
+    kept: list[str] = []
+
+    for character in text:
+        width = 2 if ord(character) > 0xFFFF else 1
+
+        if units + width > max_units:
+            break
+
+        kept.append(character)
+        units += width
+
+    return "".join(kept)
+
+
 def _finalize_caption(caption: str | None, payload: JobPayload) -> str | None:
     if caption is None:
         return None
 
     if payload.inputType is not InputType.url or not payload.sourceUrl:
-        return caption[:MAX_CALLBACK_CAPTION_CHARS] or None
+        return _truncate_utf16(caption, MAX_CALLBACK_CAPTION_CHARS) or None
 
     suffix = f"{SOURCE_CREDIT_PREFIX}{payload.sourceUrl}"
-    available = MAX_CALLBACK_CAPTION_CHARS - len(suffix)
+    available = MAX_CALLBACK_CAPTION_CHARS - _utf16_len(suffix)
 
     if available <= 0:
-        return suffix[:MAX_CALLBACK_CAPTION_CHARS]
+        return _truncate_utf16(suffix, MAX_CALLBACK_CAPTION_CHARS)
 
-    trimmed = caption[:available].rstrip()
+    trimmed = _truncate_utf16(caption, available).rstrip()
     return f"{trimmed}{suffix}" if trimmed else None
 
 
@@ -81,6 +104,14 @@ def process_job(
         progress,
     )
     clip_template = payload.options.clipTemplate or "none"
+    campaign = payload.options.campaign
+    template_uses_hook = (
+        campaign is not None
+        and campaign.captionMode == "template"
+        and campaign.captionTemplate is not None
+        and "{hook}" in campaign.captionTemplate
+    )
+    include_hook_title = clip_template == "title_card" or template_uses_hook
     candidates = analyze_transcript(
         settings,
         transcript,
@@ -88,7 +119,8 @@ def process_job(
         components.llm,
         cancel,
         progress,
-        include_hook_title=clip_template == "title_card",
+        include_hook_title=include_hook_title,
+        campaign=campaign,
     )
     rendered, thumbnail_name = render_clips(
         settings,
@@ -100,6 +132,7 @@ def process_job(
         progress,
         framing_mode=payload.options.framingMode,
         clip_template=clip_template,
+        campaign=campaign,
     )
 
     clips = ClipsCallback(

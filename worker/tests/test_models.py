@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from clipze_worker.models import (
+    CampaignOptions,
     ClipCallback,
     ClipsCallback,
     FailCallback,
@@ -209,3 +210,76 @@ def test_clip_callback_rejects_caption_over_1000_characters() -> None:
             fileName="clip-01.mp4",
             caption="x" * 1001,
         )
+
+
+def test_job_options_without_campaign_stays_valid() -> None:
+    options = JobOptions(durationSeconds=30)
+
+    assert options.campaign is None
+
+
+def test_job_options_accepts_full_campaign() -> None:
+    options = JobOptions(
+        durationSeconds=None,
+        campaign={
+            "name": "David Noah - TikTok only",
+            "brief": "Fokus: edukasi investasi.",
+            "minDurationSeconds": 30,
+            "maxDurationSeconds": 90,
+            "requiredHashtags": ["#davidnoah", "#fortiscircle"],
+            "captionMode": "template",
+            "captionTemplate": "{hook}\n\nSimak lengkapnya.",
+            "ctaText": "Cek Fortis Circle di bio",
+            "ctaTiming": "full",
+            "hookMaxPercent": 20,
+            "logoFile": "campaign-logo.png",
+            "posterFile": "campaign-poster.webp",
+            "unknownField": "ignored",
+        },
+        unknownTopLevel=True,
+    )
+
+    assert options.campaign is not None
+    assert options.campaign.minDurationSeconds == 30
+    assert options.campaign.maxDurationSeconds == 90
+    assert options.campaign.ctaTiming.value == "full"
+    assert options.campaign.logoFile == "campaign-logo.png"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"minDurationSeconds": 60, "maxDurationSeconds": 60},
+        {"minDurationSeconds": 90, "maxDurationSeconds": 30},
+        {"minDurationSeconds": 4},
+        {"maxDurationSeconds": 181},
+        {"logoFile": "../logo.png"},
+        {"logoFile": "sub/logo.png"},
+        {"logoFile": "sub\\logo.png"},
+        {"posterFile": ".."},
+        {"captionMode": "template", "captionTemplate": None},
+        {"captionMode": "template", "captionTemplate": "   "},
+        {"hookMaxPercent": 9},
+        {"hookMaxPercent": 101},
+    ],
+)
+def test_campaign_options_rejects_invalid_values(overrides) -> None:
+    payload = {
+        "minDurationSeconds": 30,
+        "maxDurationSeconds": 90,
+    }
+    payload.update(overrides)
+
+    with pytest.raises(ValidationError):
+        CampaignOptions(**payload)
+
+
+def test_job_payload_without_campaign_remains_valid() -> None:
+    payload = JobPayload(
+        jobId="abcdef123456",
+        inputType="upload",
+        sourcePath="jobs/abcdef123456/source.mp4",
+        options={"durationSeconds": 30},
+    )
+
+    assert payload.options.campaign is None

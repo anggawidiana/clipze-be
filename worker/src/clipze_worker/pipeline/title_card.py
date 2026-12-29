@@ -225,7 +225,7 @@ def _ensure_pillow() -> None:
         )
 
 
-def _load_font(path: Path, size: int) -> object:
+def _load_font(path: Path, size: int, weight: int = FONT_WEIGHT) -> object:
     _ensure_pillow()
 
     try:
@@ -235,12 +235,12 @@ def _load_font(path: Path, size: int) -> object:
             f"Font title card tidak dapat dimuat dari {path}: {error}"
         ) from error
 
-    _apply_weight(font)
+    _apply_weight(font, weight)
     return font
 
 
-def _apply_weight(font: object) -> None:
-    """Select Medium (500) on variable fonts; static fonts are left as-is."""
+def _apply_weight(font: object, weight: int = FONT_WEIGHT) -> None:
+    """Select a variable-font weight; static fonts are left as-is."""
 
     try:
         axes = font.get_variation_axes()  # type: ignore[attr-defined]
@@ -263,7 +263,7 @@ def _apply_weight(font: object) -> None:
         if "weight" in str(name).lower():
             low = axis.get("minimum", 100)
             high = axis.get("maximum", 900)
-            value = max(low, min(high, FONT_WEIGHT))
+            value = max(low, min(high, weight))
 
         values.append(float(value))
 

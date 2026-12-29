@@ -9,9 +9,23 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
-import type { Clip, Job } from '../generated/prisma/client.js';
+import { extname } from 'node:path';
+import {
+  buildCampaignSnapshot,
+  type CampaignSnapshot,
+} from '../campaigns/campaign-snapshot.js';
+import {
+  CampaignAssetMissingError,
+  CampaignFilesService,
+} from '../campaigns/campaign-files.service.js';
 import { ApiResult } from '../common/api-result.js';
 import { env } from '../config/env.js';
+import {
+  Prisma,
+  type Campaign,
+  type Clip,
+  type Job,
+} from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateJobDto } from './dto/create-job.dto.js';
 import type { JobListQueryDto } from './dto/job-list-query.dto.js';
@@ -43,6 +57,7 @@ export class JobsService {
     private readonly files: JobFilesService,
     @Inject(forwardRef(() => JobQueueService))
     private readonly queue: Pick<JobQueueService, 'enqueue' | 'remove'>,
+    private readonly campaignFiles: CampaignFilesService,
   ) {}
 
   async create(
@@ -60,35 +75,67 @@ export class JobsService {
       });
     }
 
-    const jobId = await this.generateJobId();
-    await this.files.createJobDir(jobId);
-
     try {
-      const sourceFileName = file
-        ? await this.files.moveUploadedFile(file, jobId)
+      const campaign = dto.campaignId
+        ? await this.findCampaignForJob(dto.campaignId)
         : null;
+      const jobId = await this.generateJobId();
+      await this.files.createJobDir(jobId);
 
-      const job = await this.prisma.job.create({
-        data: {
-          id: jobId,
-          inputType: hasFile ? 'upload' : 'url',
-          sourceUrl: hasUrl ? (dto.sourceUrl ?? null) : null,
-          sourceFileName,
-          durationSeconds: dto.durationSeconds ?? null,
-          language: dto.language ?? null,
-          aspectRatio: dto.aspectRatio ?? null,
-          framingMode: dto.framingMode === 'smart' ? 'smart' : 'pad',
-          clipTemplate: dto.clipTemplate === 'title_card' ? 'title_card' : 'none',
-        },
-        include: { clips: true },
-      });
+      try {
+        const sourceFileName = file
+          ? await this.files.moveUploadedFile(file, jobId)
+          : null;
+        const jobDir = campaign ? this.files.jobDir(jobId) : null;
+        const logoFile =
+          campaign && jobDir
+            ? await this.copyCampaignAsset(
+                campaign.id,
+                campaign.logoFile,
+                jobDir,
+                'campaign-logo',
+              )
+            : null;
+        const posterFile =
+          campaign && jobDir
+            ? await this.copyCampaignAsset(
+                campaign.id,
+                campaign.posterFile,
+                jobDir,
+                'campaign-poster',
+              )
+            : null;
+        const snapshot: CampaignSnapshot | null = campaign
+          ? buildCampaignSnapshot(campaign, { logoFile, posterFile })
+          : null;
 
-      this.queue.enqueue(job.id);
+        const job = await this.prisma.job.create({
+          data: {
+            id: jobId,
+            inputType: hasFile ? 'upload' : 'url',
+            sourceUrl: hasUrl ? (dto.sourceUrl ?? null) : null,
+            sourceFileName,
+            durationSeconds: campaign ? null : (dto.durationSeconds ?? null),
+            language: dto.language ?? null,
+            aspectRatio: dto.aspectRatio ?? null,
+            framingMode: dto.framingMode === 'smart' ? 'smart' : 'pad',
+            clipTemplate:
+              dto.clipTemplate === 'title_card' ? 'title_card' : 'none',
+            campaignId: campaign?.id ?? null,
+            campaignSnapshot: snapshot
+              ? (snapshot as unknown as Prisma.InputJsonValue)
+              : undefined,
+          },
+          include: { clips: true },
+        });
 
-      return new ApiResult(toJobDetail(job));
-    } catch (error) {
-      await this.files.removeJobDir(jobId);
-      throw error;
+        this.queue.enqueue(job.id);
+
+        return new ApiResult(toJobDetail(job));
+      } catch (error) {
+        await this.files.removeJobDir(jobId);
+        throw error;
+      }
     } finally {
       if (file) {
         await this.files.removeTempFile(file.path);
@@ -381,6 +428,55 @@ export class JobsService {
     });
 
     return updated.count > 0;
+  }
+
+  private async findCampaignForJob(campaignId: string): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId },
+    });
+
+    if (!campaign) {
+      throw new BadRequestException({
+        code: 'CAMPAIGN_NOT_FOUND',
+        message: 'Campaign yang dipilih tidak ditemukan.',
+      });
+    }
+
+    return campaign;
+  }
+
+  private async copyCampaignAsset(
+    campaignId: string,
+    sourceFile: string | null,
+    jobDir: string,
+    baseName: 'campaign-logo' | 'campaign-poster',
+  ): Promise<string | null> {
+    if (!sourceFile) {
+      return null;
+    }
+
+    const destinationName = `${baseName}${extname(sourceFile).toLowerCase()}`;
+
+    try {
+      await this.campaignFiles.copyAssetToJob(
+        campaignId,
+        sourceFile,
+        jobDir,
+        destinationName,
+      );
+    } catch (error) {
+      if (error instanceof CampaignAssetMissingError) {
+        throw new InternalServerErrorException({
+          code: 'CAMPAIGN_ASSET_UNAVAILABLE',
+          message:
+            'Aset campaign tidak ditemukan di penyimpanan. Perbarui campaign lalu coba lagi.',
+        });
+      }
+
+      throw error;
+    }
+
+    return destinationName;
   }
 
   private async generateJobId(): Promise<string> {
