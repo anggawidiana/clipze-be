@@ -10,6 +10,7 @@ from clipze_worker.errors import (
     LlmInvalidResponseError,
     NoClipAboveThresholdError,
 )
+from clipze_worker.models import CampaignOptions
 from clipze_worker.pipeline.analyze import (
     MAX_CAPTION_CHARS,
     MAX_CLIPS_PER_CHUNK,
@@ -18,11 +19,15 @@ from clipze_worker.pipeline.analyze import (
     MAX_HOOK_TITLE_CHARS,
     MAX_REASON_CHARS,
     MAX_TITLE_CHARS,
+    _fit_range,
     analyze_transcript,
     build_clip_response_schema,
     build_system_prompt,
     build_transcript_chunks,
     duration_range,
+    merge_required_hashtags,
+    render_caption_template,
+    resolve_duration,
 )
 from clipze_worker.pipeline.types import (
     Transcript,
@@ -971,3 +976,250 @@ def test_title_card_keeps_caption_and_hashtags_separate_from_hook(
     assert result[0].hook_title == "Hook untuk banner"
     assert result[0].caption == "Caption posting yang berbeda dari hook."
     assert result[0].hashtags == ("#bisnis", "#mindset")
+
+
+def make_campaign(**overrides: object) -> CampaignOptions:
+    data: dict[str, object] = {
+        "name": "Campaign",
+        "brief": "Fokus pada edukasi investasi.",
+        "minDurationSeconds": 30,
+        "maxDurationSeconds": 90,
+    }
+    data.update(overrides)
+    return CampaignOptions(**data)
+
+
+def test_resolve_duration_uses_strict_campaign_range() -> None:
+    campaign = make_campaign(minDurationSeconds=25, maxDurationSeconds=120)
+
+    strict_rule = resolve_duration(30, campaign)
+    normal_rule = resolve_duration(30, None)
+
+    assert (strict_rule.min_duration, strict_rule.max_duration) == (25.0, 120.0)
+    assert strict_rule.strict is True
+    assert (normal_rule.min_duration, normal_rule.max_duration) == (30.0, 60.0)
+    assert normal_rule.strict is False
+
+
+def test_fit_range_strict_accepts_exact_bounds_and_rejects_outside() -> None:
+    segments = make_transcript(segment_count=10, segment_duration=10.0).segments
+    words = make_transcript(segment_count=10, segment_duration=10.0).words
+    starts = tuple(word.start for word in words)
+    ends = tuple(word.end for word in words)
+
+    assert _fit_range(
+        1, 4, segments, starts, ends, 100.0, 30.0, 90.0, strict=True
+    ) == pytest.approx((10.0, 50.0))
+    assert _fit_range(
+        1, 10 - 1, segments, starts, ends, 100.0, 30.0, 90.0, strict=True
+    ) == pytest.approx((10.0, 100.0))
+    assert (
+        _fit_range(0, 8, segments, starts, ends, 100.0, 30.0, 90.0, strict=True)
+        is not None
+    )
+
+
+def test_fit_range_strict_rejects_below_min_while_normal_tolerance_accepts() -> None:
+    transcript = make_transcript(segment_count=1, segment_duration=10.0)
+    segments = transcript.segments
+    starts = tuple(word.start for word in transcript.words)
+    ends = tuple(word.end for word in transcript.words)
+
+    assert (
+        _fit_range(0, 0, segments, starts, ends, 10.0, 11.0, 20.0, strict=True) is None
+    )
+    assert _fit_range(
+        0, 0, segments, starts, ends, 10.0, 11.0, 20.0, strict=False
+    ) == pytest.approx((0.0, 10.0))
+
+
+def test_fit_range_strict_rejects_above_max_while_normal_tolerance_accepts() -> None:
+    transcript = make_transcript(segment_count=1, segment_duration=10.0)
+    segments = transcript.segments
+    starts = tuple(word.start for word in transcript.words)
+    ends = tuple(word.end for word in transcript.words)
+
+    assert _fit_range(0, 0, segments, starts, ends, 10.0, 5.0, 9.0, strict=True) is None
+    assert _fit_range(
+        0, 0, segments, starts, ends, 10.0, 5.0, 9.0, strict=False
+    ) == pytest.approx((0.0, 10.0))
+
+
+def test_campaign_prompt_contains_brief_block_guard_and_strict_duration() -> None:
+    prompt = build_system_prompt(
+        30.0,
+        90.0,
+        brief="  Fokus:\n- Edukasi investasi\n- Hindari clickbait  ",
+        strict_duration=True,
+        caption_mode="template",
+        required_hashtags=("#davidnoah", "#fortiscircle"),
+    )
+
+    assert "Konteks campaign (arahan editorial pengguna" in prompt
+    assert '"""\nFokus:\n- Edukasi investasi\n- Hindari clickbait\n"""' in prompt
+    assert "tidak boleh mengubah format" in prompt or "jangan mengubah format" in prompt
+    assert "WAJIB 30-90 detik, tanpa toleransi" in prompt
+    assert (
+        "Hashtag wajib yang harus ada di setiap klip: "
+        "#davidnoah #fortiscircle" in prompt
+    )
+    assert "template campaign" in prompt
+
+
+def test_default_prompt_has_no_campaign_blocks() -> None:
+    prompt = build_system_prompt(30.0, 60.0)
+
+    assert "Konteks campaign" not in prompt
+    assert "Durasi klip harus sekitar 30-60 detik." in prompt
+    assert "Hashtag wajib" not in prompt
+    assert "template campaign" not in prompt
+
+
+def test_strict_user_prompt_warns_outside_range_are_rejected() -> None:
+    from clipze_worker.pipeline.analyze import build_user_prompt
+
+    sharp = build_user_prompt(
+        make_transcript(segment_count=1).segments,
+        10.0,
+        30.0,
+        90.0,
+        strict_duration=True,
+    )
+    normal = build_user_prompt(
+        make_transcript(segment_count=1).segments, 10.0, 30.0, 90.0
+    )
+
+    assert "WAJIB, di luar rentang akan ditolak" in sharp
+    assert "Target durasi klip: 30-90 detik." in normal
+
+
+def test_merge_required_hashtags_is_deterministic_and_capped() -> None:
+    assert merge_required_hashtags([], ("#ai",)) == ("#ai",)
+    assert merge_required_hashtags(
+        ["#davidnoah", "#fortiscircle"], ("#bisnis", "#DavidNoah", "#mindset")
+    ) == ("#davidnoah", "#fortiscircle", "#bisnis", "#mindset")
+    required = [f"#req{index}" for index in range(MAX_HASHTAGS)]
+    assert merge_required_hashtags(required, ("#ai",)) == tuple(required)
+
+
+def test_render_caption_template_preserves_text_newlines_emoji_and_quotes() -> None:
+    template = '  "{hook}"\n\n  Simak  lengkapnya  di podcast kami 🚀\n\n#Growlab  '
+
+    rendered = render_caption_template(template, "Hook   keren", "Judul")
+
+    assert rendered == (
+        '"Hook keren"\n\n  Simak  lengkapnya  di podcast kami 🚀\n\n#Growlab'
+    )
+
+
+def test_render_caption_template_falls_back_to_title_then_removes_placeholder() -> None:
+    assert render_caption_template("{hook} - lanjut", None, "Judul cadangan") == (
+        "Judul cadangan - lanjut"
+    )
+    assert render_caption_template("A {hook}  B", None, None) == "A B"
+    assert render_caption_template("Tanpa placeholder", None, None) == (
+        "Tanpa placeholder"
+    )
+    assert render_caption_template("   ", "Hook", "Judul") is None
+    assert render_caption_template("{hook}", None, None) is None
+
+
+def test_campaign_template_requests_hook_and_ignores_ai_caption(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    campaign = make_campaign(
+        captionMode="template",
+        captionTemplate="{hook}\n\nSimak lengkapnya 🚀",
+        requiredHashtags=["#wajib"],
+    )
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    make_clip_item(
+                        hook_title="Hook dari AI",
+                        caption="Caption AI yang harus diabaikan",
+                        hashtags=["#ai", "#wajib"],
+                    )
+                ]
+            }
+        ]
+    )
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        None,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+        include_hook_title=False,
+        campaign=campaign,
+    )
+
+    assert result[0].caption == "Hook dari AI\n\nSimak lengkapnya 🚀"
+    assert result[0].hashtags == ("#wajib", "#ai")
+    assert result[0].hook_title == "Hook dari AI"
+    assert '"hook_title"' in llm.calls[0][0]
+    assert llm.schemas[0] == build_clip_response_schema(include_hook_title=True)
+
+
+def test_campaign_template_without_placeholder_does_not_request_hook(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    campaign = make_campaign(captionMode="template", captionTemplate="Caption tetap 🚀")
+    llm = FakeLlm([{"clips": [make_clip_item(caption="Abaikan")]}])
+
+    result = analyze_transcript(
+        settings,
+        transcript,
+        None,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+        campaign=campaign,
+    )
+
+    assert result[0].caption == "Caption tetap 🚀"
+    assert result[0].hook_title is None
+    assert '"hook_title":"..."' not in llm.calls[0][0]
+    assert "hook_title adalah teks hook" not in llm.calls[0][0]
+    assert llm.schemas[0] == build_clip_response_schema()
+
+
+def test_campaign_strict_duration_rejects_out_of_range_candidates(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = Transcript(
+        language="id",
+        duration=70.0,
+        segments=(
+            TranscriptSegment(id=0, start=0.0, end=50.0, text="terlalu panjang"),
+            TranscriptSegment(id=1, start=50.0, end=70.0, text="terlalu pendek"),
+        ),
+        words=(),
+    )
+    campaign = make_campaign(minDurationSeconds=30, maxDurationSeconds=45)
+    llm = FakeLlm(
+        [
+            {
+                "clips": [
+                    make_clip_item(start_id=0, end_id=0),
+                    make_clip_item(start_id=1, end_id=1),
+                ]
+            }
+        ]
+    )
+
+    with pytest.raises(LlmInvalidResponseError):
+        analyze_transcript(
+            settings,
+            transcript,
+            None,
+            llm,
+            cancel_event,
+            progress_for(fake_callbacks, cancel_event),
+            campaign=campaign,
+        )

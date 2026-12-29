@@ -16,6 +16,62 @@ class InputType(StrEnum):
     url = "url"
 
 
+class CampaignCtaTiming(StrEnum):
+    end = "end"
+    full = "full"
+
+
+class CampaignOptions(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(default="Campaign", max_length=80)
+    brief: str = Field(default="", max_length=4000)
+    minDurationSeconds: int = Field(ge=5, le=180)
+    maxDurationSeconds: int = Field(ge=5, le=180)
+    requiredHashtags: list[Annotated[str, Field(max_length=31)]] = Field(
+        default_factory=list, max_length=10
+    )
+    captionMode: Literal["ai", "template"] = "ai"
+    captionTemplate: str | None = Field(default=None, max_length=1000)
+    ctaText: str | None = Field(default=None, max_length=160)
+    ctaTiming: CampaignCtaTiming = CampaignCtaTiming.end
+    hookMaxPercent: int | None = Field(default=None, ge=10, le=100)
+    logoFile: str | None = Field(default=None, max_length=255)
+    posterFile: str | None = Field(default=None, max_length=255)
+
+    @field_validator("logoFile", "posterFile")
+    @classmethod
+    def _validate_asset_file_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+
+        if (
+            not value
+            or value in {".", ".."}
+            or "/" in value
+            or "\\" in value
+            or ".." in value
+            or "\x00" in value
+        ):
+            raise ValueError("Nama file aset campaign harus berupa nama file polos.")
+
+        return value
+
+    @model_validator(mode="after")
+    def _validate_consistency(self) -> CampaignOptions:
+        if self.minDurationSeconds >= self.maxDurationSeconds:
+            raise ValueError(
+                "minDurationSeconds harus lebih kecil dari maxDurationSeconds."
+            )
+
+        if self.captionMode == "template" and (
+            self.captionTemplate is None or not self.captionTemplate.strip()
+        ):
+            raise ValueError("captionTemplate wajib diisi saat captionMode template.")
+
+        return self
+
+
 class JobOptions(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -24,6 +80,7 @@ class JobOptions(BaseModel):
     aspectRatio: Literal["9:16", "1:1", "16:9"] | None = None
     framingMode: Literal["pad", "smart"] | None = None
     clipTemplate: Literal["none", "title_card"] | None = None
+    campaign: CampaignOptions | None = None
 
 
 class JobPayload(BaseModel):

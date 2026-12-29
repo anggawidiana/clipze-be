@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +16,11 @@ from ..errors import (
     InvalidMediaError,
     ProcessingTimeoutError,
     RenderError,
+)
+from .overlays import (
+    LOGO_MAX_HEIGHT_RATIO,
+    LOGO_WIDTH_RATIO,
+    OverlaySpec,
 )
 from .types import MediaInfo
 
@@ -275,6 +280,67 @@ def _pad_video_filter(width: int, height: int) -> str:
     )
 
 
+def _overlay_input_filter(spec: OverlaySpec, width: int, height: int) -> str:
+    if spec.fit == "fullscreen":
+        return (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            "format=rgba"
+        )
+
+    if spec.fit == "logo":
+        max_width = max(1, round(LOGO_WIDTH_RATIO * width))
+        max_height = max(1, round(LOGO_MAX_HEIGHT_RATIO * height))
+        return (
+            f"scale={max_width}:{max_height}:"
+            "force_original_aspect_ratio=decrease,format=rgba"
+        )
+
+    return "format=rgba"
+
+
+def build_overlay_chain(
+    base_label: str,
+    overlays: Sequence[OverlaySpec],
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    first_input_index: int = 1,
+) -> tuple[str, str]:
+    """Build overlay statements starting from `base_label`.
+
+    Returns `(chain, final_label)`; `chain` is empty when there are no overlays.
+    Overlay inputs use `first_input_index`, `first_input_index + 1`, ... in order.
+    """
+
+    if not overlays:
+        return "", base_label
+
+    parts: list[str] = []
+    previous = base_label
+    final_label = base_label
+
+    for index, spec in enumerate(overlays):
+        input_index = first_input_index + index
+        overlay_label = f"ov{index}"
+        output_label = f"vchain{index}"
+        parts.append(
+            f"[{input_index}:v]{_overlay_input_filter(spec, width, height)}"
+            f"[{overlay_label}]"
+        )
+        statement = f"{previous}[{overlay_label}]overlay={spec.x}:{spec.y}"
+
+        if spec.enable is not None:
+            statement += f":enable='{spec.enable}'"
+
+        statement += f"[{output_label}]"
+        parts.append(statement)
+        previous = f"[{output_label}]"
+        final_label = previous
+
+    return ";".join(parts), final_label
+
+
 def render_clip(
     settings: Settings,
     source: Path,
@@ -288,15 +354,24 @@ def render_clip(
     framing: ClipFramingPlan | None = None,
     overlay_image: Path | None = None,
     overlay_y: int = 0,
+    overlays: Sequence[OverlaySpec] = (),
 ) -> None:
     duration = max(0.1, end_seconds - start_seconds)
     progress_file = destination.with_suffix(".progress")
     progress_file.unlink(missing_ok=True)
-    overlay_input_args = ["-i", str(overlay_image)] if overlay_image is not None else []
-    overlay_offset = max(0, int(overlay_y))
+    overlay_specs = list(overlays)
+
+    if not overlay_specs and overlay_image is not None:
+        overlay_specs = [OverlaySpec(path=overlay_image, x=0, y=max(0, int(overlay_y)))]
+
+    overlay_input_args: list[str] = []
+
+    for spec in overlay_specs:
+        overlay_input_args.extend(["-i", str(spec.path)])
+
     video_input_args: list[str]
 
-    if framing is None and overlay_image is None:
+    if framing is None and not overlay_specs:
         video_input_args = [
             "-map",
             "0:v:0",
@@ -308,16 +383,15 @@ def render_clip(
             _pad_video_filter(width, height),
         ]
     elif framing is None:
-        graph = (
-            f"[0:v]{_pad_video_filter(width, height)}[vbase];"
-            "[1:v]format=rgba[vov];"
-            f"[vbase][vov]overlay=0:{overlay_offset}[vout]"
+        graph = f"[0:v]{_pad_video_filter(width, height)}[vbase]"
+        chain, output_label = build_overlay_chain(
+            "[vbase]", overlay_specs, width=width, height=height
         )
         video_input_args = [
             "-filter_complex",
-            graph,
+            f"{graph};{chain}",
             "-map",
-            "[vout]",
+            output_label,
             "-map",
             "0:a:0",
             "-sn",
@@ -329,12 +403,11 @@ def render_clip(
         graph = build_filter_complex(framing, width, height)
         output_label = "[vout]"
 
-        if overlay_image is not None:
-            graph = (
-                f"{graph};[1:v]format=rgba[vov];"
-                f"[vout][vov]overlay=0:{overlay_offset}[vout_final]"
+        if overlay_specs:
+            chain, output_label = build_overlay_chain(
+                "[vout]", overlay_specs, width=width, height=height
             )
-            output_label = "[vout_final]"
+            graph = f"{graph};{chain}"
 
         video_input_args = [
             "-filter_complex",
