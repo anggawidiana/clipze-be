@@ -93,6 +93,14 @@ Error:
 | `GET` | `/api/jobs/:id/clips/:clipId/download` | Download a rendered clip |
 | `GET` | `/api/jobs/:id/download` | Download a ZIP of all rendered clips plus `captions.txt` |
 | `GET` | `/api/jobs/:id/thumbnail` | Job thumbnail |
+| `DELETE` | `/api/jobs/:id` | Permanently delete a Job with its clips and files |
+| `GET` | `/api/campaigns` | List Campaign Kit campaigns |
+| `POST` | `/api/campaigns` | Create a campaign (JSON or multipart with optional logo/poster) |
+| `GET` | `/api/campaigns/:id` | Campaign detail |
+| `PATCH` | `/api/campaigns/:id` | Partially update a campaign and/or its assets |
+| `DELETE` | `/api/campaigns/:id` | Delete a campaign and its asset directory (existing Jobs keep their snapshot) |
+| `GET` | `/api/campaigns/:id/logo` | Serve a campaign logo |
+| `GET` | `/api/campaigns/:id/poster` | Serve a campaign poster |
 
 ### Create a Job
 
@@ -111,6 +119,24 @@ Optional processing options:
 | `aspectRatio` | `9:16`, `1:1`, `16:9` |
 | `framingMode` | `pad` (default), `smart` |
 | `clipTemplate` | `none` (default), `title_card` |
+| `campaignId` | Optional 12-hex campaign id; `null`/empty = no campaign |
+
+When `campaignId` is present, the backend loads the campaign (400
+`Campaign yang dipilih tidak ditemukan.` if it does not exist), ignores
+`durationSeconds` (stored as `null`), copies the campaign logo/poster into the
+Job directory (`campaign-logo.<ext>`/`campaign-poster.<ext>`), and stores a
+snapshot of the campaign configuration in `Job.campaignSnapshot`. If an asset
+cannot be copied the Job is rejected and its directory cleaned up
+(`CAMPAIGN_ASSET_UNAVAILABLE`). Editing or deleting a campaign afterwards does
+not change existing Jobs; deleting the campaign only sets `Job.campaignId` to
+`null` (`ON DELETE SET NULL`) while the snapshot and Job asset copies remain.
+Job summary responses include `campaignId` and `campaignName` (nullable); Job
+detail responses add `campaign: JobCampaignResponse | null` with `{ id, name,
+minDurationSeconds, maxDurationSeconds, requiredHashtags, captionMode,
+ctaText, ctaTiming, hasLogo, hasPoster, hookMaxPercent, postingChecklist }`
+(`id` is `null` when the source campaign was deleted; `brief` and internal
+asset file names are never returned). Non-campaign and legacy Jobs return
+`campaign: null` and behave as before.
 
 `framingMode=smart` renders each shot with automatic hybrid framing: a
 static/group crop when all faces fit the full target-ratio crop, a crop that
@@ -165,9 +191,14 @@ Job, so a Worker that never reports back is failed by
 ### Retention
 
 There is no TTL and no automatic deletion. Jobs and rendered files stay in
-PostgreSQL and `DATA_DIR/jobs/<job-id>` until removed manually (not implemented
-yet). After a successful render the Worker deletes `source.*`; a failed Job
-keeps its source file. `transcript.json`, clips, and `thumbnail.jpg` are kept.
+PostgreSQL and `DATA_DIR/jobs/<job-id>` until removed manually through
+`DELETE /api/jobs/:id` (rejected with 409 while the Job is `running`). Campaign
+assets in `DATA_DIR/campaigns/<campaign-id>/` are removed when the campaign is
+deleted; deleting a Job never deletes a campaign, and deleting a campaign never
+deletes Job asset copies. After a successful render the Worker deletes
+`source.*`; a failed Job keeps its source file. `transcript.json`, clips, and
+`thumbnail.jpg` are kept, along with `campaign-logo.*`/`campaign-poster.*`
+copies for campaign Jobs.
 
 ### Internal Worker API
 
@@ -183,8 +214,12 @@ and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
 
 NestJS calls `POST {WORKER_URL}/internal/jobs` with
 `{ jobId, inputType, sourcePath, sourceUrl, options }`, where `options` includes
-`durationSeconds`, `language`, `aspectRatio`, `framingMode`, and
-`clipTemplate`. `sourcePath` is relative
+`durationSeconds`, `language`, `aspectRatio`, `framingMode`, `clipTemplate`,
+and `campaign` (always sent: `null` for non-campaign Jobs, otherwise `{ name,
+brief, minDurationSeconds, maxDurationSeconds, requiredHashtags, captionMode,
+captionTemplate, ctaText, ctaTiming, hookMaxPercent, logoFile, posterFile }`
+with plain asset basenames; the checklist, campaign id, and snapshot version
+are not sent). `sourcePath` is relative
 to `DATA_DIR` (`jobs/<job-id>/source.<ext>`); media files are never sent over
 HTTP. `sourceDurationSeconds` is only used to enforce `MAX_VIDEO_MINUTES` and is
 not persisted, so the clip duration option (`durationSeconds`) is preserved.
@@ -196,6 +231,120 @@ Deploy NestJS (including the additive `add_clip_caption` migration that adds
 global `ValidationPipe` uses `forbidNonWhitelisted`, so an old NestJS rejects
 callbacks containing `caption`/`hashtags` with HTTP 400. A new NestJS still
 accepts old Worker payloads without those fields.
+
+### Campaign Kit
+
+Campaigns are reusable, data-driven clipping briefs stored in PostgreSQL and
+managed through `/api/campaigns`. The migration
+`20261228145026_add_campaign_kit` is additive: it creates the `campaigns` table
+and enums `CampaignCaptionMode`/`CampaignCtaTiming`, and adds nullable
+`jobs.campaignId` (FK to `campaigns.id`, `ON DELETE SET NULL`, indexed) and
+`jobs.campaignSnapshot` (`JSONB`). Old Jobs keep `null` for both columns; there
+is no backfill or re-render.
+
+| Field | Rules |
+| --- | --- |
+| `name` | Required, trimmed, 1–80 characters |
+| `brief` | Required, trimmed, 1–4000 characters |
+| `minDurationSeconds` / `maxDurationSeconds` | Integers 5–180, `min < max`; enforced strictly by the Worker for campaign Jobs |
+| `requiredHashtags` | Optional array (0–10 after case-insensitive dedupe); normalized lowercase with `#`, letters/numbers/underscore only, max 30 chars after `#` |
+| `captionMode` | `ai` (default) or `template` |
+| `captionTemplate` | Required non-blank when `captionMode=template`; max 1000 chars; newlines and emoji preserved; `{hook}` is replaced by the AI hook |
+| `ctaText` | Optional, max 160 chars after trimming/removing emoji and symbols |
+| `ctaTiming` | `end` (default, last 4 seconds) or `full` (whole clip) |
+| `hookMaxPercent` | Optional integer 10–100; limits the `title_card` banner duration |
+| `postingChecklist` | Optional array of up to 10 non-empty items, each max 200 chars; read-only in the UI, not sent to the Worker |
+| `logo` file | Optional PNG/JPEG/WebP, max 5 MB; validated by extension, MIME, and magic bytes |
+| `poster` file | Optional PNG/JPEG/WebP, max 10 MB; validated by extension, MIME, and magic bytes |
+
+Validation errors use Indonesian messages defined in
+`src/campaigns/campaign-rules.ts`. `/api/campaigns` accepts JSON or
+`multipart/form-data`; in multipart, `requiredHashtags` and `postingChecklist`
+are JSON-encoded strings, numeric fields are strings, and nullable fields
+(`captionTemplate`, `ctaText`, `hookMaxPercent`) accept an empty string to
+clear. `PATCH` only changes supplied fields (`requiredHashtags` and
+`postingChecklist` replace the whole list). File fields are `logo` and `poster`
+(`FileFieldsInterceptor`, max 2 files, multer limit 10 MB per file, logo > 5 MB
+rejected in the service); `removeLogo=true`/`removePoster=true` delete the
+asset unless a new upload is sent; temporary uploads are cleaned up on any
+validation failure. Assets live at `DATA_DIR/campaigns/<campaign-id>/logo.<ext>`
+and `poster.<ext>` and are served only via `/api/campaigns/:id/logo|poster`
+(with `Cache-Control: no-store`).
+
+Error contract: `CAMPAIGN_NOT_FOUND` (404 on campaign endpoints), 400
+`campaignId tidak valid.` when a Job `campaignId` is not 12 hex, 400
+`Campaign yang dipilih tidak ditemukan.` on `POST /api/jobs`, 415
+`Format logo/poster tidak didukung. Gunakan PNG, JPG, atau WebP.` for
+unsupported asset formats, 413 for oversize assets or files, and
+`CAMPAIGN_ASSET_UNAVAILABLE` if a campaign asset cannot be copied into a new
+Job.
+
+Example — create a JSON campaign:
+
+```bash
+curl -X POST http://localhost:3000/api/campaigns \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Ramadan Sale",
+    "brief": "Fokus ke tips belanja hemat, hindari kalimat promosi berlebihan.",
+    "minDurationSeconds": 20,
+    "maxDurationSeconds": 40,
+    "requiredHashtags": ["#RamadanSale", "#TipsHemat"],
+    "captionMode": "template",
+    "captionTemplate": "Tips hemat!\n{hook}\n\nSimpan buat nanti.",
+    "ctaText": "Belanja sekarang di link bio",
+    "ctaTiming": "end",
+    "hookMaxPercent": 30,
+    "postingChecklist": ["Cek ejaan caption", "Tag akun resmi brand"]
+  }'
+```
+
+Multipart campaign with assets:
+
+```bash
+curl -X POST http://localhost:3000/api/campaigns \
+  -F "name=Ramadan Sale" \
+  -F "brief=Fokus ke tips belanja hemat." \
+  -F "minDurationSeconds=20" \
+  -F "maxDurationSeconds=40" \
+  -F "captionMode=ai" \
+  -F 'requiredHashtags=["#RamadanSale"]' \
+  -F 'postingChecklist=["Cek ejaan caption"]' \
+  -F "logo=@logo.png" \
+  -F "poster=@poster.png"
+```
+
+Create a campaign Job (file upload):
+
+```bash
+curl -X POST http://localhost:3000/api/jobs \
+  -F "file=@video.mp4" \
+  -F "aspectRatio=9:16" \
+  -F "framingMode=smart" \
+  -F "clipTemplate=title_card" \
+  -F "campaignId=<campaign-id>"
+```
+
+Or with a URL:
+
+```bash
+curl -X POST http://localhost:3000/api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{ "sourceUrl": "https://example.com/video", "campaignId": "<campaign-id>" }'
+```
+
+For campaign Jobs, `durationSeconds` is ignored and saved as `null`. Updating a
+campaign uses `PATCH /api/campaigns/:id` with only the changed fields; for
+example `{"ctaText": ""}` clears the CTA, and `{"removePoster": true}` removes
+the poster.
+
+**Deploy order:** deploy the updated Worker **before** NestJS when enabling
+Campaign Kit. The old Worker uses Pydantic `extra="ignore"` and would silently
+drop `options.campaign` from the new NestJS, losing the campaign brief,
+overlays, strict duration, and campaign captions. The new Worker accepts old
+payloads without `campaign` unchanged. After the Worker is running, apply
+`npm run prisma:deploy` (or `prisma:migrate` in development) and start the new
+NestJS. No new environment variables, dependencies, or services are required.
 
 ### Environment
 
