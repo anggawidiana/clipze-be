@@ -132,11 +132,12 @@ def make_transcript(
 
         for word_index in range(words_per_segment):
             word_start = start + word_index * step
+            suffix = "." if word_index == words_per_segment - 1 else ""
             words.append(
                 TranscriptWord(
                     start=word_start,
                     end=word_start + step,
-                    word=f"kata{index}{word_index}",
+                    word=f"kata{index}{word_index}{suffix}",
                 )
             )
 

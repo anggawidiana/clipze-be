@@ -19,20 +19,26 @@ from clipze_worker.pipeline.analyze import (
     MAX_HOOK_TITLE_CHARS,
     MAX_REASON_CHARS,
     MAX_TITLE_CHARS,
-    _fit_range,
+    _fit_unit_range,
     analyze_transcript,
     build_clip_response_schema,
     build_system_prompt,
     build_transcript_chunks,
+    build_user_prompt,
     duration_range,
     merge_required_hashtags,
     render_caption_template,
     resolve_duration,
+    target_duration_band,
 )
 from clipze_worker.pipeline.types import (
     Transcript,
     TranscriptSegment,
     TranscriptWord,
+)
+from clipze_worker.pipeline.units import (
+    TranscriptUnit,
+    build_transcript_units,
 )
 from clipze_worker.progress import ProgressReporter
 
@@ -90,11 +96,12 @@ def make_transcript(
 
         for word_index in range(words_per_segment):
             word_start = start + word_index * step
+            suffix = "." if word_index == words_per_segment - 1 else ""
             words.append(
                 TranscriptWord(
                     start=word_start,
                     end=word_start + step,
-                    word=f"kata{index}{word_index}",
+                    word=f"kata{index}{word_index}{suffix}",
                 )
             )
 
@@ -207,8 +214,8 @@ def test_word_boundaries_are_used(settings, fake_callbacks, cancel_event) -> Non
         progress_for(fake_callbacks, cancel_event),
     )
 
-    assert result[0].start == pytest.approx(0.2)
-    assert result[0].end == pytest.approx(39.8)
+    assert result[0].start == pytest.approx(0.0)
+    assert result[0].end == pytest.approx(40.0)
 
 
 def test_short_candidate_is_extended(settings, fake_callbacks, cancel_event) -> None:
@@ -268,7 +275,8 @@ def test_long_candidate_is_shrunk(settings, fake_callbacks, cancel_event) -> Non
         progress_for(fake_callbacks, cancel_event),
     )
 
-    assert result[0].end == pytest.approx(60.0)
+    assert result[0].start == pytest.approx(40.0)
+    assert result[0].end == pytest.approx(100.0)
 
 
 def test_overlapping_candidates_keep_the_highest_score(
@@ -1001,48 +1009,141 @@ def test_resolve_duration_uses_strict_campaign_range() -> None:
     assert normal_rule.strict is False
 
 
-def test_fit_range_strict_accepts_exact_bounds_and_rejects_outside() -> None:
-    segments = make_transcript(segment_count=10, segment_duration=10.0).segments
-    words = make_transcript(segment_count=10, segment_duration=10.0).words
-    starts = tuple(word.start for word in words)
-    ends = tuple(word.end for word in words)
+def test_fit_unit_range_strict_accepts_exact_bounds() -> None:
+    transcript = make_transcript(segment_count=10, segment_duration=10.0)
+    units = build_transcript_units(transcript)
+    starts = tuple(word.start for word in transcript.words)
+    ends = tuple(word.end for word in transcript.words)
 
-    assert _fit_range(
-        1, 4, segments, starts, ends, 100.0, 30.0, 90.0, strict=True
+    assert _fit_unit_range(
+        1, 4, units, starts, ends, 100.0, 30.0, 90.0, strict=True
     ) == pytest.approx((10.0, 50.0))
-    assert _fit_range(
-        1, 10 - 1, segments, starts, ends, 100.0, 30.0, 90.0, strict=True
+    assert _fit_unit_range(
+        1, 10 - 1, units, starts, ends, 100.0, 30.0, 90.0, strict=True
     ) == pytest.approx((10.0, 100.0))
     assert (
-        _fit_range(0, 8, segments, starts, ends, 100.0, 30.0, 90.0, strict=True)
+        _fit_unit_range(0, 8, units, starts, ends, 100.0, 30.0, 90.0, strict=True)
         is not None
     )
 
 
-def test_fit_range_strict_rejects_below_min_while_normal_tolerance_accepts() -> None:
+def test_fit_unit_range_strict_rejects_below_min_while_normal_tolerance_accepts() -> (
+    None
+):
     transcript = make_transcript(segment_count=1, segment_duration=10.0)
-    segments = transcript.segments
+    units = build_transcript_units(transcript)
     starts = tuple(word.start for word in transcript.words)
     ends = tuple(word.end for word in transcript.words)
 
     assert (
-        _fit_range(0, 0, segments, starts, ends, 10.0, 11.0, 20.0, strict=True) is None
+        _fit_unit_range(0, 0, units, starts, ends, 10.0, 11.0, 20.0, strict=True)
+        is None
     )
-    assert _fit_range(
-        0, 0, segments, starts, ends, 10.0, 11.0, 20.0, strict=False
+    assert _fit_unit_range(
+        0, 0, units, starts, ends, 10.0, 11.0, 20.0, strict=False
     ) == pytest.approx((0.0, 10.0))
 
 
-def test_fit_range_strict_rejects_above_max_while_normal_tolerance_accepts() -> None:
+def test_fit_unit_range_strict_rejects_above_max_while_normal_tolerance_accepts() -> (
+    None
+):
     transcript = make_transcript(segment_count=1, segment_duration=10.0)
-    segments = transcript.segments
+    units = build_transcript_units(transcript)
     starts = tuple(word.start for word in transcript.words)
     ends = tuple(word.end for word in transcript.words)
 
-    assert _fit_range(0, 0, segments, starts, ends, 10.0, 5.0, 9.0, strict=True) is None
-    assert _fit_range(
-        0, 0, segments, starts, ends, 10.0, 5.0, 9.0, strict=False
+    assert (
+        _fit_unit_range(0, 0, units, starts, ends, 10.0, 5.0, 9.0, strict=True) is None
+    )
+    assert _fit_unit_range(
+        0, 0, units, starts, ends, 10.0, 5.0, 9.0, strict=False
     ) == pytest.approx((0.0, 10.0))
+
+
+def make_unit(
+    unit_id: int,
+    start: float,
+    end: float,
+    *,
+    starts_sentence: bool = True,
+    ends_sentence: bool = True,
+) -> TranscriptUnit:
+    return TranscriptUnit(
+        id=unit_id,
+        start=start,
+        end=end,
+        text=f"unit {unit_id}",
+        starts_sentence=starts_sentence,
+        ends_sentence=ends_sentence,
+    )
+
+
+def test_fit_unit_range_expands_incomplete_end_boundary() -> None:
+    units = (
+        make_unit(0, 0.0, 10.0),
+        make_unit(1, 10.0, 20.0, ends_sentence=False),
+        make_unit(2, 20.0, 30.0, starts_sentence=False),
+    )
+
+    fitted = _fit_unit_range(0, 1, units, (), (), 30.0, 30.0, 60.0)
+
+    assert fitted == pytest.approx((0.0, 30.0))
+
+
+def test_fit_unit_range_expands_incomplete_start_boundary() -> None:
+    units = (
+        make_unit(0, 0.0, 10.0),
+        make_unit(1, 10.0, 20.0, starts_sentence=False),
+        make_unit(2, 20.0, 40.0),
+    )
+
+    fitted = _fit_unit_range(1, 2, units, (), (), 40.0, 30.0, 60.0)
+
+    assert fitted == pytest.approx((0.0, 40.0))
+
+
+def test_fit_unit_range_trims_long_candidate_from_the_front() -> None:
+    units = tuple(
+        make_unit(index, index * 10.0, (index + 1) * 10.0) for index in range(12)
+    )
+
+    fitted = _fit_unit_range(0, 9, units, (), (), 120.0, 30.0, 60.0)
+
+    assert fitted == pytest.approx((40.0, 100.0))
+
+
+def test_fit_unit_range_grows_short_candidate_backward_first() -> None:
+    units = tuple(
+        make_unit(index, index * 10.0, (index + 1) * 10.0) for index in range(6)
+    )
+
+    fitted = _fit_unit_range(2, 2, units, (), (), 60.0, 30.0, 60.0)
+
+    assert fitted == pytest.approx((0.0, 30.0))
+
+
+def test_fit_unit_range_padding_is_bounded_by_word_gaps() -> None:
+    units = (make_unit(0, 1.05, 3.0),)
+    word_starts = (0.0, 1.05, 2.0, 3.1)
+    word_ends = (1.0, 2.0, 3.0, 4.0)
+
+    fitted = _fit_unit_range(
+        0, 0, units, word_starts, word_ends, 10.0, 1.8, 2.0, strict=False
+    )
+
+    assert fitted == pytest.approx((1.0, 3.1))
+
+
+def test_fit_unit_range_padding_respects_strict_upper_bound() -> None:
+    units = (make_unit(0, 1.05, 3.0),)
+    word_starts = (0.0, 1.05, 2.0, 3.1)
+    word_ends = (1.0, 2.0, 3.0, 4.0)
+
+    fitted = _fit_unit_range(
+        0, 0, units, word_starts, word_ends, 10.0, 1.8, 2.0, strict=True
+    )
+
+    assert fitted == pytest.approx((1.05, 3.05))
 
 
 def test_campaign_prompt_contains_brief_block_guard_and_strict_duration() -> None:
@@ -1076,18 +1177,16 @@ def test_default_prompt_has_no_campaign_blocks() -> None:
 
 
 def test_strict_user_prompt_warns_outside_range_are_rejected() -> None:
-    from clipze_worker.pipeline.analyze import build_user_prompt
+    units = build_transcript_units(make_transcript(segment_count=1))
 
     sharp = build_user_prompt(
-        make_transcript(segment_count=1).segments,
+        units,
         10.0,
         30.0,
         90.0,
         strict_duration=True,
     )
-    normal = build_user_prompt(
-        make_transcript(segment_count=1).segments, 10.0, 30.0, 90.0
-    )
+    normal = build_user_prompt(units, 10.0, 30.0, 90.0)
 
     assert "WAJIB, di luar rentang akan ditolak" in sharp
     assert "Target durasi klip: 30-90 detik." in normal
@@ -1223,3 +1322,62 @@ def test_campaign_strict_duration_rejects_out_of_range_candidates(
             progress_for(fake_callbacks, cancel_event),
             campaign=campaign,
         )
+
+
+def test_target_duration_band_prefers_the_middle_of_the_range() -> None:
+    assert target_duration_band(30.0, 60.0) == (36, 54)
+    assert target_duration_band(30.0, 90.0) == (42, 78)
+    assert target_duration_band(30.0, 35.0) == (31, 34)
+
+
+def test_system_prompt_includes_boundary_rules_and_ideal_duration() -> None:
+    prompt = build_system_prompt(30.0, 60.0)
+
+    assert "Target ideal klip: 36-54 detik" in prompt
+    assert "Transkrip sudah dipecah menjadi unit kalimat/frasa" in prompt
+    assert "pasangan pertanyaan dan jawaban" in prompt
+    assert "jangan memotong di tengah kalimat" in prompt
+    assert "start_id dan end_id harus id unit yang ada pada transkrip." in prompt
+    assert "Contoh batas yang benar" in prompt
+
+
+def test_user_prompt_includes_units_part_and_ideal_duration() -> None:
+    transcript = make_transcript(segment_count=2, segment_duration=10.0)
+    units = build_transcript_units(transcript)
+
+    prompt = build_user_prompt(
+        units,
+        20.0,
+        30.0,
+        60.0,
+        part=2,
+        total_parts=3,
+        total_units=20,
+    )
+
+    assert "Bagian transkrip: 2 dari 3." in prompt
+    assert "Jumlah unit transkrip: 20." in prompt
+    assert "Target ideal klip: 36-54 detik" in prompt
+    assert "Daftar unit (format [id] (mulai-akhir) teks):" in prompt
+    assert "[0] (0.00-10.00) kata00 kata01 kata02 kata03 kata04." in prompt
+
+
+def test_analyze_transcript_sends_unit_ids_and_chunk_position(
+    settings, fake_callbacks, cancel_event
+) -> None:
+    transcript = make_transcript(segment_count=6, segment_duration=10.0)
+    llm = FakeLlm([{"clips": [make_clip_item(start_id=0, end_id=3)]}])
+
+    analyze_transcript(
+        settings,
+        transcript,
+        30,
+        llm,
+        cancel_event,
+        progress_for(fake_callbacks, cancel_event),
+    )
+
+    user_prompt = llm.calls[0][1]
+    assert "Bagian transkrip: 1 dari 1." in user_prompt
+    assert "Jumlah unit transkrip: 6." in user_prompt
+    assert "[3] (30.00-40.00) kata30 kata31 kata32 kata33 kata34." in user_prompt

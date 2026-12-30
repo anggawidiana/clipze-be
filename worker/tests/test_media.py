@@ -96,6 +96,33 @@ def test_render_clip_keeps_legacy_single_filter_path_without_overlays(
     assert args.count("-i") == 1
 
 
+def test_render_clip_applies_audio_fades(settings, tmp_path: Path, monkeypatch) -> None:
+    captured: list[list[str]] = []
+    monkeypatch.setattr(
+        media, "_run_process", lambda args, cancel, **kwargs: captured.append(args)
+    )
+
+    render_clip(
+        settings,
+        Path("source.mp4"),
+        tmp_path / "clip.mp4",
+        0.0,
+        3.0,
+        1080,
+        1920,
+        threading.Event(),
+    )
+
+    args = captured[0]
+    audio_filter = args[args.index("-af") + 1]
+    assert audio_filter == (
+        "loudnorm=I=-16:TP=-1.5:LRA=11,"
+        "afade=t=in:st=0:d=0.03,"
+        "afade=t=out:st=2.950:d=0.05,"
+        "aresample=48000"
+    )
+
+
 def test_render_clip_adds_overlay_inputs_and_filter_complex(
     settings, tmp_path: Path, monkeypatch
 ) -> None:

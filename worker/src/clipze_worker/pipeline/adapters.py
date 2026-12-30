@@ -21,6 +21,24 @@ from .types import Transcript, TranscriptSegment, TranscriptWord
 
 logger = logging.getLogger(__name__)
 
+_WHISPER_INITIAL_PROMPTS: dict[str, str] = {
+    "id": (
+        "Ini adalah transkrip podcast berbahasa Indonesia dengan ejaan, "
+        "huruf kapital, dan tanda baca yang benar."
+    ),
+    "en": (
+        "This is a transcript of an English-language podcast with correct "
+        "spelling, capitalization, and punctuation."
+    ),
+}
+
+
+def initial_prompt_for_language(language: str | None) -> str | None:
+    if not isinstance(language, str):
+        return None
+
+    return _WHISPER_INITIAL_PROMPTS.get(language.strip().lower())
+
 
 class Downloader(Protocol):
     def download(
@@ -154,14 +172,19 @@ class WhisperTranscriber:
         on_fraction: Callable[[float], None],
     ) -> Transcript:
         model = self._get_model()
-        segments_iter, info = model.transcribe(
-            str(audio_path),
-            language=language,
-            word_timestamps=True,
-            vad_filter=True,
-            beam_size=5,
-            condition_on_previous_text=False,
-        )
+        options: dict[str, Any] = {
+            "language": language,
+            "word_timestamps": True,
+            "vad_filter": True,
+            "beam_size": 5,
+            "condition_on_previous_text": False,
+        }
+        initial_prompt = initial_prompt_for_language(language)
+
+        if initial_prompt is not None:
+            options["initial_prompt"] = initial_prompt
+
+        segments_iter, info = model.transcribe(str(audio_path), **options)
 
         segments: list[TranscriptSegment] = []
         words: list[TranscriptWord] = []

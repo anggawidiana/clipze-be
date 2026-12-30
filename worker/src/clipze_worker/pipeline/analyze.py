@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +21,12 @@ from ..models import CampaignOptions
 from ..progress import ProgressReporter
 from .adapters import LlmClient
 from .types import ClipCandidate, Transcript, TranscriptSegment
+from .units import (
+    TranscriptUnit,
+    build_transcript_units,
+    build_unit_chunks,
+    format_unit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +39,10 @@ DURATION_RANGES: dict[int | None, tuple[float, float]] = {
 
 LOW_TOLERANCE = 0.7
 HIGH_TOLERANCE = 1.3
-MAX_EXTENSION_SEGMENTS = 8
+MAX_EXTENSION_UNITS = 8
+MAX_BOUNDARY_EXPANSION_UNITS = 4
+CLIP_START_PAD_SECONDS = 0.20
+CLIP_END_PAD_SECONDS = 0.25
 MAX_CLIPS = 100
 SNAP_TOLERANCE_SECONDS = 0.75
 
@@ -96,6 +106,22 @@ def resolve_duration(
 
     min_duration, max_duration = duration_range(duration_option)
     return DurationRule(min_duration=min_duration, max_duration=max_duration)
+
+
+def target_duration_band(min_duration: float, max_duration: float) -> tuple[int, int]:
+    span = max_duration - min_duration
+
+    if span <= 0:
+        return int(min_duration), int(max_duration)
+
+    low = math.ceil(min_duration + 0.2 * span)
+    high = math.floor(max_duration - 0.2 * span)
+
+    if high < low:
+        low = math.floor((min_duration + max_duration) / 2)
+        high = math.ceil((min_duration + max_duration) / 2)
+
+    return low, high
 
 
 def build_system_prompt(
@@ -204,6 +230,28 @@ def build_system_prompt(
             f"{max_duration:.0f} detik.\n"
         )
 
+    ideal_min, ideal_max = target_duration_band(min_duration, max_duration)
+    ideal_rule = (
+        f"- Target ideal klip: {ideal_min}-{ideal_max} detik; tetap di dalam "
+        "rentang durasi di atas.\n"
+    )
+    boundary_rules = (
+        "- Transkrip sudah dipecah menjadi unit kalimat/frasa; setiap baris "
+        "adalah satu unit dengan id sendiri.\n"
+        "- Mulai klip pada unit yang membuka gagasan secara utuh, bukan pada "
+        "unit lanjutan yang dimulai dengan kata seperti 'dan', 'tapi', "
+        "'karena', 'yang', 'jadi', atau 'terus'.\n"
+        "- Akhiri klip pada unit yang menutup gagasan secara utuh, bukan pada "
+        "unit yang menggantung dengan koma atau kata seperti 'yang', 'dan', "
+        "'karena', atau 'adalah'.\n"
+        "- Jika ada pasangan pertanyaan dan jawaban, masukkan keduanya dalam "
+        "klip yang sama.\n"
+        "- Jika satu gagasan utuh lebih panjang dari batas maksimum, pilih "
+        "gagasan utuh lain yang muat; jangan memotong di tengah kalimat.\n"
+        "- Mulai dan akhiri klip hanya pada id unit yang ada di daftar unit "
+        "pada prompt pengguna.\n"
+    )
+
     return (
         "Anda adalah editor video profesional. Tugas Anda memilih momen "
         "paling menarik dari transkrip video untuk dijadikan klip pendek "
@@ -218,11 +266,17 @@ def build_system_prompt(
         "daripada beberapa klip lemah.\n"
         "- Jangan memilih dua klip yang berdekatan atau membahas hal yang "
         "sama; pilih momen yang benar-benar berbeda.\n"
-        "- start_id dan end_id harus id segmen yang ada pada transkrip.\n"
+        "- start_id dan end_id harus id unit yang ada pada transkrip.\n"
         "- start_id harus kurang dari atau sama dengan end_id.\n"
         f"{duration_rule}"
+        f"{ideal_rule}"
         "- Pilih momen yang utuh secara makna, punya pembuka dan penutup "
         "yang jelas, dan menarik untuk penonton baru.\n"
+        "- Contoh batas yang benar: mulai di unit 'Ada tiga hal yang penting' "
+        "dan berhenti di unit yang menutup gagasan seperti 'Itu intinya.'; "
+        "jangan mulai di unit 'Karena itu' atau berhenti di unit yang diakhiri "
+        "'... yang'.\n"
+        f"{boundary_rules}"
         f"- title dalam Bahasa Indonesia, maksimal {MAX_TITLE_CHARS} karakter.\n"
         f"{hook_rules}"
         f"{caption_rules}"
@@ -302,12 +356,15 @@ def build_clip_response_schema(*, include_hook_title: bool = False) -> dict[str,
 
 
 def build_user_prompt(
-    chunk: list[TranscriptSegment],
+    chunk: Sequence[TranscriptUnit],
     source_duration: float,
     min_duration: float,
     max_duration: float,
     *,
     strict_duration: bool = False,
+    part: int | None = None,
+    total_parts: int | None = None,
+    total_units: int | None = None,
 ) -> str:
     if strict_duration:
         target_line = (
@@ -319,12 +376,26 @@ def build_user_prompt(
             f"Target durasi klip: {min_duration:.0f}-{max_duration:.0f} detik."
         )
 
-    lines = [
-        f"Durasi video: {source_duration:.1f} detik.",
-        target_line,
-        "Transkrip (format [id] (mulai-akhir) teks):",
-    ]
-    lines.extend(_format_segment(segment) for segment in chunk)
+    ideal_min, ideal_max = target_duration_band(min_duration, max_duration)
+    lines = [f"Durasi video: {source_duration:.1f} detik."]
+
+    if part is not None and total_parts is not None:
+        lines.append(f"Bagian transkrip: {part} dari {total_parts}.")
+
+    if total_units is not None:
+        lines.append(f"Jumlah unit transkrip: {total_units}.")
+
+    lines.extend(
+        [
+            target_line,
+            f"Target ideal klip: {ideal_min}-{ideal_max} detik (tetap dalam "
+            "rentang target).",
+            "Pilih start_id dan end_id dari daftar unit di bawah; mulai dan "
+            "akhiri hanya pada batas gagasan yang utuh.",
+            "Daftar unit (format [id] (mulai-akhir) teks):",
+        ]
+    )
+    lines.extend(format_unit(unit) for unit in chunk)
     return "\n".join(lines)
 
 
@@ -367,7 +438,9 @@ def analyze_transcript(
 ) -> list[ClipCandidate]:
     progress.report("analyze", 0.0)
 
-    if not transcript.segments:
+    units = build_transcript_units(transcript)
+
+    if not units:
         raise NoSpeechError()
 
     duration_rule = resolve_duration(duration_option, campaign)
@@ -380,7 +453,11 @@ def analyze_transcript(
         and campaign.captionTemplate is not None
         and "{hook}" in campaign.captionTemplate
     )
-    chunks = build_transcript_chunks(transcript.segments, settings.llm_chunk_chars)
+    chunks = build_unit_chunks(
+        units,
+        settings.llm_chunk_chars,
+        overlap_seconds=max(max_duration, 15.0),
+    )
     system_prompt = build_system_prompt(
         min_duration,
         max_duration,
@@ -411,6 +488,9 @@ def analyze_transcript(
             min_duration,
             max_duration,
             strict_duration=strict_duration,
+            part=index + 1,
+            total_parts=len(chunks),
+            total_units=len(units),
         )
 
         try:
@@ -446,7 +526,7 @@ def analyze_transcript(
             stats.clip_items += 1
             candidate = _candidate_from_item(
                 item,
-                transcript.segments,
+                units,
                 word_starts,
                 word_ends,
                 transcript.duration,
@@ -488,7 +568,7 @@ def _format_segment(segment: TranscriptSegment) -> str:
 
 def _candidate_from_item(
     item: object,
-    segments: tuple[TranscriptSegment, ...],
+    units: tuple[TranscriptUnit, ...],
     word_starts: tuple[float, ...],
     word_ends: tuple[float, ...],
     source_duration: float,
@@ -509,7 +589,7 @@ def _candidate_from_item(
     if start_id is None or end_id is None or score is None:
         return None
 
-    if not (0 <= start_id < len(segments) and 0 <= end_id < len(segments)):
+    if not (0 <= start_id < len(units) and 0 <= end_id < len(units)):
         return None
 
     if start_id > end_id:
@@ -518,10 +598,10 @@ def _candidate_from_item(
     if not 1 <= score <= 10:
         return None
 
-    fitted = _fit_range(
+    fitted = _fit_unit_range(
         start_id,
         end_id,
-        segments,
+        units,
         word_starts,
         word_ends,
         source_duration,
@@ -564,10 +644,10 @@ def _candidate_from_item(
     )
 
 
-def _fit_range(
+def _fit_unit_range(
     start_id: int,
     end_id: int,
-    segments: tuple[TranscriptSegment, ...],
+    units: Sequence[TranscriptUnit],
     word_starts: tuple[float, ...],
     word_ends: tuple[float, ...],
     source_duration: float,
@@ -576,44 +656,171 @@ def _fit_range(
     *,
     strict: bool = False,
 ) -> tuple[float, float] | None:
-    start = _snap_start(segments[start_id].start, word_starts)
-    end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
-    duration = end - start
-
-    if duration <= 0:
+    if not units:
         return None
 
-    extensions = 0
+    last_index = len(units) - 1
+    start_id = max(0, min(start_id, last_index))
+    end_id = max(start_id, min(end_id, last_index))
+    start = max(0.0, _snap_start(units[start_id].start, word_starts))
+    end = min(_snap_end(units[end_id].end, word_ends), source_duration)
+
+    if end <= start:
+        return None
+
+    epsilon = 1e-6
+
+    # Expand incomplete start boundaries backward while staying within max.
+    steps = 0
 
     while (
-        duration < min_duration
-        and end_id + 1 < len(segments)
-        and extensions < MAX_EXTENSION_SEGMENTS
+        start_id > 0
+        and not units[start_id].starts_sentence
+        and steps < MAX_BOUNDARY_EXPANSION_UNITS
     ):
-        end_id += 1
-        extensions += 1
-        end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
-        duration = end - start
+        candidate_start = max(0.0, _snap_start(units[start_id - 1].start, word_starts))
 
-    while duration > max_duration and end_id > start_id:
-        end_id -= 1
-        end = min(_snap_end(segments[end_id].end, word_ends), source_duration)
-        duration = end - start
+        if end - candidate_start > max_duration + epsilon:
+            break
+
+        start_id -= 1
+        start = candidate_start
+        steps += 1
+
+    # Expand incomplete end boundaries forward while staying within max.
+    steps = 0
+
+    while (
+        end_id + 1 < len(units)
+        and not units[end_id].ends_sentence
+        and steps < MAX_BOUNDARY_EXPANSION_UNITS
+    ):
+        candidate_end = min(
+            _snap_end(units[end_id + 1].end, word_ends), source_duration
+        )
+
+        if candidate_end - start > max_duration + epsilon:
+            break
+
+        end_id += 1
+        end = candidate_end
+        steps += 1
+
+    # Grow short clips in whole units, preferring lead-in before extension.
+    extensions = 0
+
+    while end - start < min_duration - epsilon and extensions < MAX_EXTENSION_UNITS:
+        grew = False
+
+        if start_id > 0:
+            candidate_start = max(
+                0.0, _snap_start(units[start_id - 1].start, word_starts)
+            )
+
+            if end - candidate_start <= max_duration + epsilon:
+                start_id -= 1
+                start = candidate_start
+                grew = True
+
+        if not grew and end_id + 1 < len(units):
+            candidate_end = min(
+                _snap_end(units[end_id + 1].end, word_ends), source_duration
+            )
+
+            if candidate_end - start <= max_duration + epsilon:
+                end_id += 1
+                end = candidate_end
+                grew = True
+
+        if not grew:
+            break
+
+        extensions += 1
+
+    # Trim long clips from the front so the closing idea stays intact.
+    while end - start > max_duration + epsilon and start_id < end_id:
+        start_id += 1
+        start = max(0.0, _snap_start(units[start_id].start, word_starts))
+
+    # Prefer starting on a complete opening when it still satisfies min.
+    while start_id < end_id and not units[start_id].starts_sentence:
+        candidate_start = max(0.0, _snap_start(units[start_id + 1].start, word_starts))
+
+        if end - candidate_start < min_duration - epsilon:
+            break
+
+        start_id += 1
+        start = candidate_start
+
+    duration = end - start
+
+    if duration <= 0 or start < 0:
+        return None
 
     if strict:
-        epsilon = 1e-6
-
         if duration < min_duration - epsilon or duration > max_duration + epsilon:
             return None
     else:
-        if duration < min_duration * LOW_TOLERANCE:
+        if duration < min_duration * LOW_TOLERANCE - epsilon:
             return None
 
-        if duration > max_duration * HIGH_TOLERANCE:
+        if duration > max_duration * HIGH_TOLERANCE + epsilon:
             return None
 
-    if start < 0 or end <= start:
-        return None
+    return _pad_range(
+        start,
+        end,
+        word_starts,
+        word_ends,
+        source_duration,
+        max_duration,
+        strict=strict,
+    )
+
+
+def _pad_range(
+    start: float,
+    end: float,
+    word_starts: tuple[float, ...],
+    word_ends: tuple[float, ...],
+    source_duration: float,
+    max_duration: float,
+    *,
+    strict: bool,
+) -> tuple[float, float]:
+    if not word_starts or not word_ends:
+        return start, end
+
+    end = min(end, source_duration)
+    upper = max_duration if strict else max_duration * HIGH_TOLERANCE
+    budget = max(0.0, upper - (end - start))
+
+    if budget <= 0:
+        return start, end
+
+    next_index = bisect_left(word_starts, end - 1e-6)
+    gap_after = (
+        max(0.0, word_starts[next_index] - end)
+        if next_index < len(word_starts)
+        else CLIP_END_PAD_SECONDS
+    )
+    post = min(
+        CLIP_END_PAD_SECONDS,
+        gap_after,
+        budget,
+        max(0.0, source_duration - end),
+    )
+    end += post
+    budget -= post
+
+    previous_index = bisect_right(word_ends, start + 1e-6) - 1
+    gap_before = (
+        max(0.0, start - word_ends[previous_index])
+        if previous_index >= 0
+        else CLIP_START_PAD_SECONDS
+    )
+    pre = min(CLIP_START_PAD_SECONDS, gap_before, budget, max(0.0, start))
+    start -= pre
 
     return start, end
 

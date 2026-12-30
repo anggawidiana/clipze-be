@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROCESS_POLL_SECONDS = 0.25
+CLIP_AUDIO_FADE_IN_SECONDS = 0.03
+CLIP_AUDIO_FADE_OUT_SECONDS = 0.05
 
 
 class ProcessError(Exception):
@@ -436,7 +438,14 @@ def render_clip(
         *overlay_input_args,
         *video_input_args,
         "-af",
-        "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",
+        (
+            "loudnorm=I=-16:TP=-1.5:LRA=11,"
+            f"afade=t=in:st=0:d={CLIP_AUDIO_FADE_IN_SECONDS:.2f},"
+            f"afade=t=out:st="
+            f"{max(0.0, duration - CLIP_AUDIO_FADE_OUT_SECONDS):.3f}:"
+            f"d={CLIP_AUDIO_FADE_OUT_SECONDS:.2f},"
+            "aresample=48000"
+        ),
         "-c:v",
         "libx264",
         "-preset",
