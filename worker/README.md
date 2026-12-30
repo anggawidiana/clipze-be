@@ -156,8 +156,17 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
 - Campaign Jobs ignore the duration preset and enforce the strict range from
   `options.campaign.minDurationSeconds`/`maxDurationSeconds`
   (`min <= duration <= max`, no tolerance).
-- Clips start and end on Whisper segment boundaries, snapped to the nearest
-  word timestamp within 0.75 s.
+- Transcript words are grouped into sentence/frasa units (split on terminal
+  punctuation, pauses ≥ 0.6 s, or at most 15 s of continuous speech). The LLM
+  selects unit ids; clip boundaries are repaired to whole units (incomplete
+  starts/ends are expanded, short clips grow backward first, long clips trim
+  from the front), snapped to the nearest word timestamp within 0.75 s, and
+  padded by up to 0.20 s at the start and 0.25 s at the end only within
+  neighbouring word gaps and the duration upper bound. Rendered clips get a
+  30 ms audio fade-in and 50 ms fade-out.
+- For explicit `id`/`en` job languages, Whisper receives a matching
+  `initial_prompt` to improve spelling, capitalization, and punctuation; auto
+  detection sends no prompt.
 - Overlapping clips are removed, keeping the highest score.
 - Clips below `CLIP_MIN_SCORE` are discarded.
 - At most 100 clips are kept per Job as a technical safety cap; this is not a
