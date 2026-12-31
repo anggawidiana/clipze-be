@@ -6,6 +6,7 @@ import {
   CLIP_TEMPLATES,
   FRAMING_MODES,
   LANGUAGES,
+  SUBTITLE_PRESETS,
 } from '../job-options.js';
 
 export class CreateJobDto {
@@ -55,6 +56,13 @@ export class CreateJobDto {
     message: 'clipTemplate harus salah satu dari none atau title_card.',
   })
   clipTemplate?: string;
+
+  @IsOptional()
+  @IsIn(SUBTITLE_PRESETS, {
+    message:
+      'subtitlePreset harus salah satu dari none, bold, clean, atau classic.',
+  })
+  subtitlePreset?: string;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))

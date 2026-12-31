@@ -64,6 +64,7 @@ class OverlaySpec:
     y: int | str
     enable: str | None = None
     fit: OverlayFit = "native"
+    content_top: int | None = None
 
 
 def enable_until(seconds: float) -> str:
@@ -186,7 +187,7 @@ def render_cta_png(
     except OSError as error:
         raise OverlayError(f"Gagal menyimpan overlay CTA: {error}") from error
 
-    return OverlaySpec(path=destination, x=0, y=0)
+    return OverlaySpec(path=destination, x=0, y=0, content_top=box_y)
 
 
 __all__ = [

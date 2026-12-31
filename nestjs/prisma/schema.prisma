@@ -43,6 +43,13 @@ enum ClipTemplate {
   title_card
 }
 
+enum SubtitlePreset {
+  none
+  bold
+  clean
+  classic
+}
+
 enum CampaignCaptionMode {
   ai
   template
@@ -99,8 +106,9 @@ model Job {
   durationSeconds Int?
   language        String?
   aspectRatio     String?
-  framingMode     FramingMode @default(pad)
-  clipTemplate    ClipTemplate @default(none)
+  framingMode     FramingMode    @default(pad)
+  clipTemplate    ClipTemplate   @default(none)
+  subtitlePreset  SubtitlePreset @default(none)
   errorMessage    String?
 
   campaignId       String?   @db.VarChar(12)

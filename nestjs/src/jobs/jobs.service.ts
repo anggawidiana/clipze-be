@@ -121,6 +121,12 @@ export class JobsService {
             framingMode: dto.framingMode === 'smart' ? 'smart' : 'pad',
             clipTemplate:
               dto.clipTemplate === 'title_card' ? 'title_card' : 'none',
+            subtitlePreset:
+              dto.subtitlePreset === 'bold' ||
+              dto.subtitlePreset === 'clean' ||
+              dto.subtitlePreset === 'classic'
+                ? dto.subtitlePreset
+                : 'none',
             campaignId: campaign?.id ?? null,
             campaignSnapshot: snapshot
               ? (snapshot as unknown as Prisma.InputJsonValue)

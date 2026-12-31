@@ -24,12 +24,18 @@ from .overlays import (
     render_cta_png,
 )
 from .reframe import plan_clip_framing
+from .subtitles import (
+    DEFAULT_SUBTITLE_FONT_DIR,
+    SUBTITLE_PRESETS,
+    SubtitleError,
+    write_clip_subtitles,
+)
 from .title_card import (
     TitleCardError,
     render_title_card_png,
     resolve_title_card_text,
 )
-from .types import ClipCandidate, RenderedClip, SourceInfo
+from .types import ClipCandidate, RenderedClip, SourceInfo, Transcript
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +47,7 @@ ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
 DEFAULT_ASPECT = "9:16"
 THUMBNAIL_FILE_NAME = "thumbnail.jpg"
 SMART_PLANNING_SHARE = 0.15
-OVERLAY_TEMP_PATTERNS = (".banner-*.png", ".overlay-*.png")
+OVERLAY_TEMP_PATTERNS = (".banner-*.png", ".overlay-*.png", ".sub-*.ass")
 
 
 def _cleanup_overlay_temp_files(job_dir: Path) -> None:
@@ -62,11 +68,18 @@ def render_clips(
     framing_mode: str | None = None,
     clip_template: str | None = None,
     campaign: CampaignOptions | None = None,
+    subtitle_preset: str | None = None,
+    transcript: Transcript | None = None,
 ) -> tuple[list[RenderedClip], str]:
     if not candidates:
         raise RenderError()
 
     template = clip_template or "none"
+    caption_preset = subtitle_preset or "none"
+
+    if caption_preset not in SUBTITLE_PRESETS:
+        raise RenderError("Preset subtitle tidak dikenal.")
+
     aspect = aspect_ratio or DEFAULT_ASPECT
     width, height = ASPECT_DIMENSIONS.get(aspect, ASPECT_DIMENSIONS[DEFAULT_ASPECT])
     total = len(candidates)
@@ -124,6 +137,11 @@ def render_clips(
 
             clip_duration = end - start
             clip_report = _clip_progress(progress, index, total)
+            caption_end = clip_duration
+
+            if poster_path is not None:
+                caption_end = end_window_start(clip_duration, POSTER_END_SECONDS)
+
             framing = None
             render_report = clip_report
 
@@ -154,6 +172,7 @@ def render_clips(
                 if template == "title_card"
                 else None
             )
+            subtitle_path: Path | None = None
             overlays: list[OverlaySpec] = []
 
             try:
@@ -255,6 +274,57 @@ def render_clips(
                         )
                     )
 
+                subtitle_file: Path | None = None
+
+                if (
+                    caption_preset != "none"
+                    and transcript is not None
+                    and caption_end > 0
+                ):
+                    subtitle_path = job_dir / f".sub-{index + 1:02d}.ass"
+                    cta_active = cta_spec is not None
+                    cta_timing = (
+                        "full"
+                        if campaign is not None
+                        and campaign.ctaTiming is CampaignCtaTiming.full
+                        else "end"
+                    )
+
+                    try:
+                        subtitle_file = write_clip_subtitles(
+                            transcript,
+                            preset=caption_preset,
+                            clip_start=start,
+                            clip_end=end,
+                            width=width,
+                            height=height,
+                            destination=subtitle_path,
+                            caption_end=caption_end,
+                            cta_active=cta_active,
+                            cta_timing=cta_timing,
+                            cta_content_top=(
+                                cta_spec.content_top if cta_spec is not None else None
+                            ),
+                        )
+                    except SubtitleError as error:
+                        logger.warning(
+                            "Gagal membuat subtitle untuk klip %d: %s",
+                            index + 1,
+                            error,
+                        )
+                        raise RenderError(
+                            "Gagal membuat subtitle untuk klip."
+                        ) from error
+
+                render_kwargs: dict[str, object] = {
+                    "framing": framing,
+                    "overlays": overlays,
+                }
+
+                if subtitle_file is not None:
+                    render_kwargs["subtitle_file"] = subtitle_file
+                    render_kwargs["subtitle_fonts_dir"] = DEFAULT_SUBTITLE_FONT_DIR
+
                 render_clip(
                     settings,
                     source.path,
@@ -265,12 +335,13 @@ def render_clips(
                     height,
                     cancel,
                     render_report,
-                    framing=framing,
-                    overlays=overlays,
+                    **render_kwargs,
                 )
             finally:
                 if banner_path is not None:
                     banner_path.unlink(missing_ok=True)
+                if subtitle_path is not None:
+                    subtitle_path.unlink(missing_ok=True)
 
             verify_rendered_clip(
                 settings,

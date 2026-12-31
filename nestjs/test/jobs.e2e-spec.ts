@@ -80,6 +80,7 @@ interface JobBody {
   aspectRatio: string | null;
   framingMode: string;
   clipTemplate: string;
+  subtitlePreset: string;
   campaignId: string | null;
   campaignName: string | null;
   campaign: JobCampaignBody | null;
@@ -325,6 +326,7 @@ describe('Jobs (e2e)', () => {
         aspectRatio: '9:16',
         framingMode: 'pad',
         clipTemplate: 'none',
+        subtitlePreset: 'none',
         clips: [],
       },
     });
@@ -408,6 +410,46 @@ describe('Jobs (e2e)', () => {
       error: {
         code: 'VALIDATION_ERROR',
         message: 'clipTemplate harus salah satu dari none atau title_card.',
+      },
+    });
+  });
+
+  it('stores a subtitlePreset and returns it in detail and list', async () => {
+    const job = await createUrlJob({ subtitlePreset: 'bold' });
+
+    expect(job.subtitlePreset).toBe('bold');
+
+    const detail = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+
+    expect((detail.body as { data: JobBody }).data.subtitlePreset).toBe('bold');
+
+    const list = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const item = (list.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+
+    expect(item?.subtitlePreset).toBe('bold');
+  });
+
+  it('rejects an unsupported subtitlePreset', async () => {
+    const response = await request(app.getHttpServer())
+      .post(apiUrl('/jobs'))
+      .send({
+        sourceUrl: 'https://example.com/video.mp4',
+        subtitlePreset: 'neon',
+      })
+      .expect(400);
+
+    expect(response.body as ErrorBody).toMatchObject({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message:
+          'subtitlePreset harus salah satu dari none, bold, clean, atau classic.',
       },
     });
   });
@@ -1082,6 +1124,7 @@ describe('Jobs (e2e)', () => {
         durationSeconds: 30,
         framingMode: 'smart',
         clipTemplate: 'title_card',
+        subtitlePreset: 'clean',
       });
       const workerRequest = await waitForWorkerJob(job.id);
 
@@ -1096,6 +1139,7 @@ describe('Jobs (e2e)', () => {
           aspectRatio: null,
           framingMode: 'smart',
           clipTemplate: 'title_card',
+          subtitlePreset: 'clean',
           campaign: null,
         },
       });
@@ -1319,6 +1363,7 @@ describe('Jobs (e2e)', () => {
           durationSeconds: number | null;
           framingMode: string;
           clipTemplate: string;
+          subtitlePreset: string;
           campaign: Record<string, unknown>;
         };
       };
@@ -1327,6 +1372,7 @@ describe('Jobs (e2e)', () => {
         durationSeconds: null,
         framingMode: 'smart',
         clipTemplate: 'title_card',
+        subtitlePreset: 'none',
       });
       expect(payload.options.campaign).toEqual({
         name: 'David Noah - TikTok only',

@@ -14,7 +14,7 @@ POST /internal/jobs
   prepare    resolve/upload source, yt-dlp download, ffprobe
   transcribe extract audio, faster-whisper with word timestamps
   analyze    chunk transcript, Cloudflare Workers AI, validate/score clips and build caption + hashtags (campaign brief, strict duration, required hashtags, caption template)
-  render     FFmpeg clips, loudnorm, smart reframe (optional), title_card banner (optional, campaign hook limit), campaign logo/poster/CTA overlays, thumbnail, ffprobe verification
+  render     FFmpeg clips, loudnorm, smart reframe (optional), burned-in subtitles (optional, ASS/libass), title_card banner (optional, campaign hook limit), campaign logo/poster/CTA overlays, thumbnail, ffprobe verification
   callbacks  POST /internal/jobs/:id/{progress,clips,complete,fail}
 ```
 
@@ -42,7 +42,10 @@ the detector.
 Title-card banners and campaign CTA overlays use Pillow (listed in
 `pyproject.toml`) and the bundled variable font
 `src/clipze_worker/assets/fonts/PlusJakartaSans-Variable.ttf` (weight 500 /
-Medium via variation axes; CTA uses weight 600 / SemiBold). The font is from
+Medium via variation axes; CTA uses weight 600 / SemiBold). Subtitles are laid
+out with the same font through Pillow for measurement and burned in by
+FFmpeg's `subtitles` filter (libass), which loads the bundled font directory.
+The font is from
 the Plus Jakarta Sans project (`https://github.com/tokotype/PlusJakartaSans`)
 and is licensed under SIL Open Font License 1.1; the license text is bundled at
 `src/clipze_worker/assets/fonts/OFL.txt`. No environment variable is needed
@@ -137,9 +140,10 @@ data/jobs/<job-id>/
 ```
 
 `audio.wav`, FFmpeg progress files, temporary `.banner-NN.png` title-card
-overlays, and the temporary `.overlay-cta.png` CTA image are removed
-automatically (banner PNGs are deleted in a `finally` block per clip, including
-on failure; the CTA PNG is deleted after rendering). Campaign asset copies are
+overlays, temporary `.sub-NN.ass` subtitle files, and the temporary
+`.overlay-cta.png` CTA image are removed automatically (banner PNGs and ASS
+files are deleted in a `finally` block per clip, including on failure; the CTA
+PNG is deleted after rendering). Campaign asset copies are
 created by NestJS when the Job is created; the Worker only reads them (basename
 only from `options.campaign.logoFile`/`posterFile`, never an absolute path) and
 fails the Job with a clear error if a referenced file is missing or unreadable.
@@ -202,6 +206,35 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
   inherit it. Banner text falls back from `hook_title` to clip `title` to
   `Klip N`; an invalid/missing hook never discards the clip. `hook_title` is
   not stored in the database or returned by callbacks/API.
+- Subtitle preset: `subtitlePreset` in `options` is `none` (default when
+  omitted), `bold`, `clean`, or `classic`, chosen once per Job (frontend form
+  default is `bold`). It applies to every clip in the Job and uses the existing
+  Whisper word timestamps from `transcript.json` (no second transcription or
+  LLM call). Subtitles are written to a temporary `.sub-NN.ass` file for each
+  clip and burned in by FFmpeg libass in the same encode pass, after framing
+  and before the title card/logo/poster/CTA overlays. `none` leaves rendering
+  unchanged. Subtitle layout is fixed per preset (no manual text, timing,
+  position, font, or color controls):
+  - `bold`: uppercase ExtraBold-style text, font size about 7% of the short
+    side, white fill with thick black outline and shadow, the active spoken
+    word highlighted in Clipze lime (`#A3E635`), 1–3 words per page.
+  - `clean`: sentence case SemiBold-style text, about 5.2% of the short side,
+    white fill with subtle outline and shadow, no box, no active-word
+    highlight, 3–6 words per page.
+  - `classic`: sentence case SemiBold-style text, about 4.5% of the short
+    side, white text on a translucent dark box, no active-word highlight, 6–10
+    words per page.
+  All presets wrap to at most 2 lines within about 84% of canvas width,
+  bottom-center with a safe bottom margin of about 23% for 9:16, 9% for 16:9,
+  and 11% for 1:1. When a campaign CTA is active (`end` = last 4 s, `full` =
+    whole clip) the subtitle band moves above the CTA's rendered box; when a
+    poster is active (last 4 s, or the whole clip when it is ≤ 4 s) subtitles
+    are not shown. Subtitle generation/rendering errors fail the Job with a
+    render error instead of silently producing clips without subtitles.
+    Phase 1 supports transcript languages `id` and `en`; for other detected
+    languages subtitles are skipped with a log warning and the Job still
+    succeeds. SRT sidecars, campaign subtitle defaults/locking, and extra
+    presets are out of scope for this phase.
 - Post caption & hashtags: every new Job (both `clipTemplate` values) asks the
   same per-chunk LLM analysis call for a `caption` and `hashtags` per clip
   (properties are optional in the JSON schema, not `required`).
@@ -299,10 +332,13 @@ caption stays AI-generated with the brief as context.
 
 **Rendering overlays** (`pipeline/render.py`, `pipeline/overlays.py`,
 `pipeline/logo_placement.py`): layers are applied after framing in order
-base -> title card (optionally time-limited by `hookMaxPercent`, minimum 1 s;
-ignored when `clipTemplate=none`) -> logo -> poster -> CTA. Overlays never
-change duration, audio, codec, or dimensions; the thumbnail is taken mid-clip
-after overlays.
+base -> burned-in subtitles (when `subtitlePreset` is not `none` and the
+transcript language is supported) -> title card (optionally time-limited by
+`hookMaxPercent`, minimum 1 s; ignored when `clipTemplate=none`) -> logo ->
+poster -> CTA. Overlays never change duration, audio, codec, or dimensions;
+the thumbnail is taken mid-clip after overlays. Poster clips end subtitles
+before the poster window; an active CTA moves the subtitle band above its
+rendered box.
 
 - Logo: top-left or top-right corner, auto-selected per clip by sampling up to
   8 frames and running YuNet face detection through the reframe detector;
@@ -338,6 +374,14 @@ Campaign Kit coverage lives in `tests/test_models.py` (`CampaignOptions`),
 merge, caption template), `tests/test_overlays.py`,
 `tests/test_logo_placement.py`, `tests/test_render.py`,
 `tests/test_orchestrator.py`, and `tests/test_media.py`.
+
+Subtitle preset coverage lives in `tests/test_subtitles.py` (preset
+definitions, ASS generation/escaping, safe margins, CTA shift and poster
+cutoff), `tests/test_render.py`, `tests/test_media.py`, and
+`tests/test_orchestrator.py` (unsupported-language skip). The integration test
+`tests/integration/test_subtitles_ffmpeg.py` renders real clips with FFmpeg
+libass and checks burned-in subtitle pixels, active-word highlight movement,
+CTA shifting, poster-window suppression, and temp ASS cleanup.
 
 Integration tests marked `integration` need `ffmpeg`/`ffprobe`; run them with:
 

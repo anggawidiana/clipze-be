@@ -85,6 +85,7 @@ def make_payload(
     aspect_ratio: str | None = None,
     framing_mode: str | None = None,
     clip_template: str | None = None,
+    subtitle_preset: str | None = None,
 ) -> JobPayload:
     if input_type == "upload":
         resolved_path = source_path or f"jobs/{job_id}/source.mp4"
@@ -104,6 +105,7 @@ def make_payload(
             "aspectRatio": aspect_ratio,
             "framingMode": framing_mode,
             "clipTemplate": clip_template,
+            "subtitlePreset": subtitle_preset,
         },
     )
 

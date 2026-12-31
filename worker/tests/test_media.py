@@ -4,7 +4,11 @@ import threading
 from pathlib import Path
 
 from clipze_worker.pipeline import media
-from clipze_worker.pipeline.media import build_overlay_chain, render_clip
+from clipze_worker.pipeline.media import (
+    build_overlay_chain,
+    build_subtitle_filter,
+    render_clip,
+)
 from clipze_worker.pipeline.overlays import OverlaySpec
 
 
@@ -159,3 +163,94 @@ def test_render_clip_adds_overlay_inputs_and_filter_complex(
     assert str(tmp_path / "banner.png") in args
     assert str(tmp_path / "poster.png") in args
     assert "shortest" not in args
+
+
+def test_build_subtitle_filter_escapes_paths_and_includes_fonts_dir() -> None:
+    subtitle = build_subtitle_filter(
+        Path("C:/tmp/job dir/.sub-01.ass"),
+        fonts_dir=Path("C:/tmp/font dir"),
+    )
+
+    assert subtitle == (
+        "subtitles=filename='C\\:/tmp/job dir/.sub-01.ass':"
+        "fontsdir='C\\:/tmp/font dir':charenc=UTF-8"
+    )
+
+    without_fonts = build_subtitle_filter(Path("sub.ass"))
+    assert without_fonts == "subtitles=filename='sub.ass':charenc=UTF-8"
+
+
+def test_render_clip_burns_subtitles_before_overlays(
+    settings, tmp_path: Path, monkeypatch
+) -> None:
+    captured: list[list[str]] = []
+    monkeypatch.setattr(
+        media, "_run_process", lambda args, cancel, **kwargs: captured.append(args)
+    )
+    overlay = OverlaySpec(path=tmp_path / "poster.png", x=0, y=0, fit="fullscreen")
+    subtitle_path = tmp_path / ".sub-01.ass"
+    fonts_dir = tmp_path / "fonts"
+
+    render_clip(
+        settings,
+        Path("source.mp4"),
+        tmp_path / "clip.mp4",
+        0.0,
+        3.0,
+        1080,
+        1920,
+        threading.Event(),
+        overlays=[overlay],
+        subtitle_file=subtitle_path,
+        subtitle_fonts_dir=fonts_dir,
+    )
+
+    args = captured[0]
+    assert "-vf" not in args
+    assert "-filter_complex" in args
+    graph = args[args.index("-filter_complex") + 1]
+    assert graph.startswith("[0:v]scale=1080:1920")
+    assert ",pad=1080:1920:" in graph
+    assert "[vbase]" in graph
+    subtitle_index = graph.index("subtitles=filename=")
+    overlay_index = graph.index("overlay=0:0")
+    assert subtitle_index < overlay_index
+    assert "[vbase]subtitles=" in graph
+    assert "fontsdir=" in graph
+    assert "charenc=UTF-8[vsub]" in graph
+    assert "[vsub][ov0]overlay=0:0[vchain0]" in graph
+    assert args[args.index("-map") + 1] == "[vchain0]"
+    assert args.count("-i") == 2
+
+
+def test_render_clip_with_subtitles_only_uses_filter_complex(
+    settings, tmp_path: Path, monkeypatch
+) -> None:
+    captured: list[list[str]] = []
+    monkeypatch.setattr(
+        media, "_run_process", lambda args, cancel, **kwargs: captured.append(args)
+    )
+
+    render_clip(
+        settings,
+        Path("source.mp4"),
+        tmp_path / "clip.mp4",
+        0.0,
+        3.0,
+        1080,
+        1920,
+        threading.Event(),
+        subtitle_file=tmp_path / ".sub-01.ass",
+    )
+
+    args = captured[0]
+    graph = args[args.index("-filter_complex") + 1]
+    assert graph.startswith("[0:v]scale=1080:1920")
+    assert ",pad=1080:1920:" in graph
+    assert "[vbase]subtitles=" in graph
+    assert "; [vsub]" not in graph
+    assert graph.endswith("[vsub]")
+    assert "subtitles=filename=" in graph
+    assert "fontsdir=" in graph
+    assert args[args.index("-map") + 1] == "[vsub]"
+    assert args.count("-i") == 1

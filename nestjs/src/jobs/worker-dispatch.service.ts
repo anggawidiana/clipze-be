@@ -37,6 +37,7 @@ export interface WorkerJobPayload {
     aspectRatio: string | null;
     framingMode: Job['framingMode'];
     clipTemplate: Job['clipTemplate'];
+    subtitlePreset: Job['subtitlePreset'];
     campaign: WorkerCampaignPayload | null;
   };
 }
@@ -156,6 +157,7 @@ export class WorkerDispatchService {
         aspectRatio: job.aspectRatio,
         framingMode: job.framingMode,
         clipTemplate: job.clipTemplate,
+        subtitlePreset: job.subtitlePreset,
         campaign: campaignSnapshot
           ? toWorkerCampaignPayload(campaignSnapshot)
           : null,

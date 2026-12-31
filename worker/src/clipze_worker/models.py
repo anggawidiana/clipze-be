@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 JOB_ID_PATTERN = re.compile(r"^[a-f0-9]{12}$")
 
 Stage = Literal["prepare", "transcribe", "analyze", "render"]
+SubtitlePreset = Literal["none", "bold", "clean", "classic"]
 
 
 class InputType(StrEnum):
@@ -80,6 +81,7 @@ class JobOptions(BaseModel):
     aspectRatio: Literal["9:16", "1:1", "16:9"] | None = None
     framingMode: Literal["pad", "smart"] | None = None
     clipTemplate: Literal["none", "title_card"] | None = None
+    subtitlePreset: SubtitlePreset | None = None
     campaign: CampaignOptions | None = None
 
 

@@ -24,6 +24,7 @@ export interface JobSummaryResponse {
   aspectRatio: string | null;
   framingMode: Job['framingMode'];
   clipTemplate: Job['clipTemplate'];
+  subtitlePreset: Job['subtitlePreset'];
   campaignId: string | null;
   campaignName: string | null;
   errorMessage: string | null;
@@ -66,6 +67,7 @@ export function toJobSummary(
     aspectRatio: job.aspectRatio,
     framingMode: job.framingMode,
     clipTemplate: job.clipTemplate,
+    subtitlePreset: job.subtitlePreset,
     campaignId: job.campaignId,
     campaignName: campaignSnapshot?.name ?? null,
     errorMessage: job.errorMessage,
@@ -92,6 +94,7 @@ export function toJobDetail(job: Job & { clips: Clip[] }): JobDetailResponse {
     aspectRatio: job.aspectRatio,
     framingMode: job.framingMode,
     clipTemplate: job.clipTemplate,
+    subtitlePreset: job.subtitlePreset,
     campaignId: job.campaignId,
     campaignName: campaignSnapshot?.name ?? null,
     errorMessage: job.errorMessage,

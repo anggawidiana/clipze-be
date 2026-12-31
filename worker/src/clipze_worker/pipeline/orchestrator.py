@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 
 from ..config import Settings
@@ -22,7 +23,10 @@ from .analyze import analyze_transcript
 from .factory import PipelineComponents
 from .prepare import prepare_source
 from .render import DEFAULT_ASPECT, render_clips
+from .subtitles import is_supported_subtitle_language
 from .transcribe import transcribe_source
+
+logger = logging.getLogger(__name__)
 
 MAX_CALLBACK_CAPTION_CHARS = 1000
 SOURCE_CREDIT_PREFIX = "\n\nSumber: "
@@ -103,6 +107,19 @@ def process_job(
         cancel,
         progress,
     )
+    subtitle_preset = payload.options.subtitlePreset or "none"
+
+    if subtitle_preset != "none" and not is_supported_subtitle_language(
+        transcript.language
+    ):
+        logger.warning(
+            "Subtitle preset %s dilewati karena bahasa transkrip %r tidak "
+            "didukung (hanya id/en).",
+            subtitle_preset,
+            transcript.language,
+        )
+        subtitle_preset = "none"
+
     clip_template = payload.options.clipTemplate or "none"
     campaign = payload.options.campaign
     template_uses_hook = (
@@ -133,6 +150,8 @@ def process_job(
         framing_mode=payload.options.framingMode,
         clip_template=clip_template,
         campaign=campaign,
+        subtitle_preset=subtitle_preset,
+        transcript=transcript,
     )
 
     clips = ClipsCallback(

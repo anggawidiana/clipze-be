@@ -27,6 +27,7 @@ function createJob(overrides: Partial<Job> = {}): Job {
     aspectRatio: '9:16',
     framingMode: 'pad',
     clipTemplate: 'none',
+    subtitlePreset: 'none',
     campaignId: null,
     campaignSnapshot: null,
     errorMessage: null,
@@ -108,7 +109,11 @@ describe('WorkerDispatchService', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 202 });
     vi.stubGlobal('fetch', fetchMock);
     const { service, registry, jobs } = createService(
-      createJob({ framingMode: 'smart', clipTemplate: 'title_card' }),
+      createJob({
+        framingMode: 'smart',
+        clipTemplate: 'title_card',
+        subtitlePreset: 'bold',
+      }),
     );
 
     const dispatchPromise = service.dispatch(JOB_ID);
@@ -134,6 +139,7 @@ describe('WorkerDispatchService', () => {
         aspectRatio: '9:16',
         framingMode: 'smart',
         clipTemplate: 'title_card',
+        subtitlePreset: 'bold',
         campaign: null,
       },
     });

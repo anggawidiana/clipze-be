@@ -33,6 +33,7 @@ function createJob(overrides: Partial<Job> = {}): Job & { clips: Clip[] } {
     aspectRatio: null,
     framingMode: 'pad',
     clipTemplate: 'none',
+    subtitlePreset: 'none',
     campaignId: null,
     campaignSnapshot: null,
     errorMessage: null,
@@ -191,6 +192,7 @@ describe('JobsService', () => {
             sourceFileName: null,
             framingMode: 'pad',
             clipTemplate: 'none',
+            subtitlePreset: 'none',
           }),
         }),
       );
@@ -198,6 +200,7 @@ describe('JobsService', () => {
       expect(result.data.id).toBe(JOB_ID);
       expect(result.data.framingMode).toBe('pad');
       expect(result.data.clipTemplate).toBe('none');
+      expect(result.data.subtitlePreset).toBe('none');
       expect(result.data.clips).toEqual([]);
     });
 
@@ -218,6 +221,39 @@ describe('JobsService', () => {
         }),
       );
       expect(result.data.clipTemplate).toBe('title_card');
+    });
+
+    it('stores the subtitle preset when requested', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob({ subtitlePreset: 'bold' }));
+
+      const result = await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        subtitlePreset: 'bold',
+      });
+
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ subtitlePreset: 'bold' }),
+        }),
+      );
+      expect(result.data.subtitlePreset).toBe('bold');
+    });
+
+    it('stores an unsupported subtitle preset as none', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob());
+
+      await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        subtitlePreset: 'neon',
+      });
+
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ subtitlePreset: 'none' }),
+        }),
+      );
     });
 
     it('stores the smart framing mode when requested', async () => {

@@ -22,6 +22,7 @@ from .overlays import (
     LOGO_WIDTH_RATIO,
     OverlaySpec,
 )
+from .title_card import DEFAULT_TEMPLATE_FONT_PATH
 from .types import MediaInfo
 
 if TYPE_CHECKING:
@@ -343,6 +344,29 @@ def build_overlay_chain(
     return ";".join(parts), final_label
 
 
+def _escape_filter_path(path: Path | str) -> str:
+    value = Path(path).as_posix()
+    value = value.replace("'", "'\\''")
+    value = value.replace(":", "\\:")
+    return f"'{value}'"
+
+
+def build_subtitle_filter(
+    subtitle_file: Path | str,
+    *,
+    fonts_dir: Path | str | None = None,
+) -> str:
+    """Build the libass `subtitles` filter expression for a clip."""
+
+    options = [f"filename={_escape_filter_path(subtitle_file)}"]
+
+    if fonts_dir is not None:
+        options.append(f"fontsdir={_escape_filter_path(fonts_dir)}")
+
+    options.append("charenc=UTF-8")
+    return "subtitles=" + ":".join(options)
+
+
 def render_clip(
     settings: Settings,
     source: Path,
@@ -357,6 +381,8 @@ def render_clip(
     overlay_image: Path | None = None,
     overlay_y: int = 0,
     overlays: Sequence[OverlaySpec] = (),
+    subtitle_file: Path | None = None,
+    subtitle_fonts_dir: Path | None = None,
 ) -> None:
     duration = max(0.1, end_seconds - start_seconds)
     progress_file = destination.with_suffix(".progress")
@@ -371,9 +397,19 @@ def render_clip(
     for spec in overlay_specs:
         overlay_input_args.extend(["-i", str(spec.path)])
 
+    subtitle_filter: str | None = None
+
+    if subtitle_file is not None:
+        fonts_dir = (
+            subtitle_fonts_dir
+            if subtitle_fonts_dir is not None
+            else DEFAULT_TEMPLATE_FONT_PATH.parent
+        )
+        subtitle_filter = build_subtitle_filter(subtitle_file, fonts_dir=fonts_dir)
+
     video_input_args: list[str]
 
-    if framing is None and not overlay_specs:
+    if framing is None and not overlay_specs and subtitle_filter is None:
         video_input_args = [
             "-map",
             "0:v:0",
@@ -384,36 +420,33 @@ def render_clip(
             "-vf",
             _pad_video_filter(width, height),
         ]
-    elif framing is None:
-        graph = f"[0:v]{_pad_video_filter(width, height)}[vbase]"
-        chain, output_label = build_overlay_chain(
-            "[vbase]", overlay_specs, width=width, height=height
-        )
-        video_input_args = [
-            "-filter_complex",
-            f"{graph};{chain}",
-            "-map",
-            output_label,
-            "-map",
-            "0:a:0",
-            "-sn",
-            "-dn",
-        ]
     else:
-        from .reframe import build_filter_complex
+        parts: list[str] = []
 
-        graph = build_filter_complex(framing, width, height)
-        output_label = "[vout]"
+        if framing is None:
+            parts.append(f"[0:v]{_pad_video_filter(width, height)}[vbase]")
+            base_label = "[vbase]"
+        else:
+            from .reframe import build_filter_complex
+
+            parts.append(build_filter_complex(framing, width, height))
+            base_label = "[vout]"
+
+        if subtitle_filter is not None:
+            parts.append(f"{base_label}{subtitle_filter}[vsub]")
+            base_label = "[vsub]"
 
         if overlay_specs:
             chain, output_label = build_overlay_chain(
-                "[vout]", overlay_specs, width=width, height=height
+                base_label, overlay_specs, width=width, height=height
             )
-            graph = f"{graph};{chain}"
+            parts.append(chain)
+        else:
+            output_label = base_label
 
         video_input_args = [
             "-filter_complex",
-            graph,
+            ";".join(parts),
             "-map",
             output_label,
             "-map",

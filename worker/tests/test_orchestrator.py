@@ -20,6 +20,7 @@ def make_payload(
     clip_template: str | None = None,
     source_url: str | None = None,
     campaign: dict | None = None,
+    subtitle_preset: str | None = None,
 ) -> JobPayload:
     options = {
         "durationSeconds": 30,
@@ -27,6 +28,7 @@ def make_payload(
         "aspectRatio": "9:16",
         "framingMode": framing_mode,
         "clipTemplate": clip_template,
+        "subtitlePreset": subtitle_preset,
     }
 
     if campaign is not None:
@@ -127,6 +129,7 @@ def test_process_job_reports_clips_and_complete(
         framing_mode=None,
         clip_template=None,
         campaign=None,
+        **kwargs,
     ):
         captured_framing_modes.append(framing_mode)
         captured_clip_templates.append(clip_template)

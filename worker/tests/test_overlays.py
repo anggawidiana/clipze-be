@@ -74,6 +74,7 @@ def test_render_cta_png_produces_transparent_canvas_with_bottom_box(
         bbox = alpha.getbbox()
         assert bbox is not None
         left, top, right, bottom = bbox
+        assert spec.content_top == top
         assert left >= 0 and right <= 1080
         assert bottom <= 1920 - round(CTA_BOTTOM_OFFSET_RATIO * 1920) + 1
         assert right - left <= round(CTA_WIDTH_RATIO * 1080) + 1

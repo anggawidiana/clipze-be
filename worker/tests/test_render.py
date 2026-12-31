@@ -860,3 +860,307 @@ def test_render_clips_campaign_cancelled_propagates_and_cleans_temp(
 
     assert list(job_dir.glob(".overlay-*")) == []
     assert list(job_dir.glob(".banner-*")) == []
+
+
+def make_subtitle_transcript():
+    from clipze_worker.pipeline.types import (
+        Transcript,
+        TranscriptSegment,
+        TranscriptWord,
+    )
+
+    return Transcript(
+        language="id",
+        duration=10.0,
+        segments=(TranscriptSegment(id=0, start=0.0, end=10.0, text="x"),),
+        words=(
+            TranscriptWord(start=1.2, end=1.6, word="halo"),
+            TranscriptWord(start=1.6, end=2.0, word="dunia"),
+            TranscriptWord(start=2.6, end=3.0, word="lagi"),
+        ),
+    )
+
+
+def test_render_clips_subtitles_create_ass_pass_fonts_and_clean_temp(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.subtitles import DEFAULT_SUBTITLE_FONT_DIR
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    candidate = ClipCandidate(
+        start=1.0,
+        end=5.0,
+        title="Klip",
+        reason=None,
+        score=8,
+    )
+    captured: dict[str, object] = {}
+
+    def fake_render_clip(
+        settings,
+        source,
+        destination,
+        start,
+        end,
+        width,
+        height,
+        cancel,
+        on_fraction=None,
+        framing=None,
+        overlays=(),
+        subtitle_file=None,
+        subtitle_fonts_dir=None,
+    ):
+        captured["subtitle_file"] = subtitle_file
+        captured["subtitle_fonts_dir"] = subtitle_fonts_dir
+        captured["ass"] = subtitle_file.read_text(encoding="utf-8")
+        destination.write_bytes(b"clip")
+        if on_fraction:
+            on_fraction(1.0)
+
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    rendered, _ = render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        subtitle_preset="bold",
+        transcript=make_subtitle_transcript(),
+    )
+
+    assert rendered[0].file_name == "clip-01.mp4"
+    subtitle_file = captured["subtitle_file"]
+    assert isinstance(subtitle_file, Path)
+    assert subtitle_file == job_dir / ".sub-01.ass"
+    assert captured["subtitle_fonts_dir"] == DEFAULT_SUBTITLE_FONT_DIR
+    ass = str(captured["ass"])
+    assert "PlayResX: 1080" in ass
+    assert "PlayResY: 1920" in ass
+    assert "HALO" in ass
+    assert "\\pos(540,1478)" in ass
+    assert not subtitle_file.exists()
+    assert list(job_dir.glob(".sub-*")) == []
+
+
+def test_render_clips_subtitle_error_becomes_render_error_and_cleans(
+    settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.errors import RenderError
+    from clipze_worker.pipeline.subtitles import SubtitleError
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+
+    def failing_subtitles(*args, destination, **kwargs):
+        destination.write_text("partial", encoding="utf-8")
+        raise SubtitleError("gagal menyusun cue")
+
+    def fail_render_clip(*args, **kwargs):
+        raise AssertionError("render_clip tidak boleh dipanggil saat subtitle gagal")
+
+    monkeypatch.setattr(render, "write_clip_subtitles", failing_subtitles)
+    monkeypatch.setattr(render, "render_clip", fail_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    with pytest.raises(RenderError, match="subtitle"):
+        render.render_clips(
+            settings,
+            make_source(source_path),
+            [ClipCandidate(start=1.0, end=5.0, title="Klip", reason=None, score=8)],
+            "9:16",
+            job_dir,
+            threading.Event(),
+            StubProgress(),
+            subtitle_preset="clean",
+            transcript=make_subtitle_transcript(),
+        )
+
+    assert list(job_dir.glob(".sub-*")) == []
+
+
+def test_render_clips_subtitles_end_before_poster_window(
+    settings, tmp_path, monkeypatch
+) -> None:
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "campaign-poster.png").write_bytes(b"poster")
+    candidate = ClipCandidate(start=0.0, end=6.0, title="Klip", reason=None, score=8)
+    campaign = make_campaign(posterFile="campaign-poster.png")
+    captured: dict[str, object] = {}
+
+    def fake_write_subtitles(*args, destination, **kwargs):
+        captured.update(kwargs)
+        captured["destination"] = destination
+        destination.write_text("[Script Info]\n", encoding="utf-8")
+        return destination
+
+    def fake_render_clip(*args, subtitle_file=None, **kwargs):
+        captured["subtitle_file"] = subtitle_file
+        args[2].write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "write_clip_subtitles", fake_write_subtitles)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        subtitle_preset="bold",
+        transcript=make_subtitle_transcript(),
+        campaign=campaign,
+    )
+
+    assert captured["caption_end"] == pytest.approx(2.0)
+    assert captured["clip_start"] == 0.0
+    assert captured["clip_end"] == pytest.approx(6.0)
+    assert captured["subtitle_file"] is not None
+    assert not captured["destination"].exists()
+
+
+def test_render_clips_skips_subtitles_for_short_clip_with_poster(
+    settings, tmp_path, monkeypatch
+) -> None:
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "campaign-poster.png").write_bytes(b"poster")
+    candidate = ClipCandidate(start=0.0, end=4.0, title="Klip", reason=None, score=8)
+    campaign = make_campaign(posterFile="campaign-poster.png")
+    render_calls: list[dict[str, object]] = []
+
+    def fail_write_subtitles(*args, **kwargs):
+        raise AssertionError("subtitle tidak boleh dibuat saat poster menutup klip")
+
+    def fake_render_clip(*args, **kwargs):
+        render_calls.append(kwargs)
+        args[2].write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "write_clip_subtitles", fail_write_subtitles)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        subtitle_preset="bold",
+        transcript=make_subtitle_transcript(),
+        campaign=campaign,
+    )
+
+    assert render_calls
+    assert "subtitle_file" not in render_calls[0]
+    assert list(job_dir.glob(".sub-*")) == []
+
+
+@pytest.mark.parametrize("cta_timing", ["full", "end"])
+def test_render_clips_subtitles_receive_cta_collision_metadata(
+    cta_timing, settings, tmp_path, monkeypatch
+) -> None:
+    from clipze_worker.pipeline.overlays import OverlaySpec
+
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    candidate = ClipCandidate(start=0.0, end=8.0, title="Klip", reason=None, score=8)
+    campaign = make_campaign(ctaText="Cek bio", ctaTiming=cta_timing)
+    captured: dict[str, object] = {}
+
+    def fake_cta(text, width, height, destination, **kwargs):
+        destination.write_bytes(b"cta")
+        return OverlaySpec(path=destination, x=0, y=0, content_top=1300)
+
+    def fake_write_subtitles(*args, destination, **kwargs):
+        captured.update(kwargs)
+        destination.write_text("[Script Info]\n", encoding="utf-8")
+        return destination
+
+    def fake_render_clip(*args, subtitle_file=None, **kwargs):
+        args[2].write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "render_cta_png", fake_cta)
+    monkeypatch.setattr(render, "write_clip_subtitles", fake_write_subtitles)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [candidate],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        subtitle_preset="bold",
+        transcript=make_subtitle_transcript(),
+        campaign=campaign,
+    )
+
+    assert captured["cta_active"] is True
+    assert captured["cta_timing"] == cta_timing
+    assert captured["cta_content_top"] == 1300
+
+
+def test_render_clips_without_subtitles_keeps_render_call_unchanged(
+    settings, tmp_path, monkeypatch
+) -> None:
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    calls: list[dict[str, object]] = []
+
+    def fake_render_clip(*args, **kwargs):
+        calls.append(kwargs)
+        args[2].write_bytes(b"clip")
+
+    def fail_write_subtitles(*args, **kwargs):
+        raise AssertionError("subtitle tidak boleh dibuat untuk preset none")
+
+    monkeypatch.setattr(render, "write_clip_subtitles", fail_write_subtitles)
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(render, "verify_rendered_clip", lambda *a, **k: None)
+    monkeypatch.setattr(render, "create_thumbnail", lambda *a, **k: None)
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [make_candidate()],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+    )
+
+    assert calls
+    assert "subtitle_file" not in calls[0]
+    assert "subtitle_fonts_dir" not in calls[0]
+    assert list(job_dir.glob(".sub-*")) == []

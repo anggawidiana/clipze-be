@@ -43,6 +43,7 @@ function createJob(overrides: Partial<Job> = {}): Job {
     aspectRatio: '9:16',
     framingMode: 'smart',
     clipTemplate: 'none',
+    subtitlePreset: 'none',
     campaignId: null,
     campaignSnapshot: null,
     errorMessage: null,
@@ -76,6 +77,16 @@ describe('job.mapper', () => {
 
       expect(summary.campaignId).toBeNull();
       expect(summary.campaignName).toBeNull();
+      expect(summary.subtitlePreset).toBe('none');
+    });
+
+    it('returns the stored subtitle preset', () => {
+      const summary = toJobSummary({
+        ...createJob({ subtitlePreset: 'classic' }),
+        _count: { clips: 0 },
+      });
+
+      expect(summary.subtitlePreset).toBe('classic');
     });
 
     it('returns the live campaign id and snapshot name', () => {
@@ -106,6 +117,16 @@ describe('job.mapper', () => {
       expect(detail.campaignId).toBeNull();
       expect(detail.campaignName).toBeNull();
       expect(detail.campaign).toBeNull();
+      expect(detail.subtitlePreset).toBe('none');
+    });
+
+    it('returns the stored subtitle preset', () => {
+      const detail = toJobDetail({
+        ...createJob({ subtitlePreset: 'clean' }),
+        clips: [],
+      });
+
+      expect(detail.subtitlePreset).toBe('clean');
     });
 
     it('returns the campaign summary without internal files or brief', () => {

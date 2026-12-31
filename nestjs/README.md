@@ -119,6 +119,7 @@ Optional processing options:
 | `aspectRatio` | `9:16`, `1:1`, `16:9` |
 | `framingMode` | `pad` (default), `smart` |
 | `clipTemplate` | `none` (default), `title_card` |
+| `subtitlePreset` | `none` (default), `bold`, `clean`, `classic` |
 | `campaignId` | Optional 12-hex campaign id; `null`/empty = no campaign |
 
 When `campaignId` is present, the backend loads the campaign (400
@@ -154,6 +155,18 @@ is missing/invalid. `clipTemplate` is persisted with the Job and included in
 detail and list responses; the default is `none`. Unsupported values return
 HTTP 400. A template is chosen only at creation time; there is no re-render or
 template-switch endpoint.
+
+`subtitlePreset` selects burned-in subtitles for every clip in the Job:
+`none` (no subtitles), `bold` (uppercase, large, white with thick outline,
+active spoken word highlighted in lime), `clean` (sentence case, subtle
+outline, no word highlight), or `classic` (sentence case on a translucent dark
+box). It is persisted on the Job (default `none`) and included in detail and
+list responses; unsupported values return HTTP 400. The frontend form defaults
+to `bold`, while API/DB and payloads without the field behave as `none`. The
+Worker applies the preset using the existing Whisper word timestamps; no
+second transcription, LLM call, manual text/timing/position control, re-render,
+or backfill of old Jobs is involved. Phase 1 supports `id`/`en` transcripts;
+other detected languages skip subtitles while the Job still succeeds.
 
 Retry is a new `POST /api/jobs` request. The failed Job is left unchanged.
 
@@ -215,7 +228,8 @@ and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
 NestJS calls `POST {WORKER_URL}/internal/jobs` with
 `{ jobId, inputType, sourcePath, sourceUrl, options }`, where `options` includes
 `durationSeconds`, `language`, `aspectRatio`, `framingMode`, `clipTemplate`,
-and `campaign` (always sent: `null` for non-campaign Jobs, otherwise `{ name,
+`subtitlePreset`, and `campaign` (always sent: `null` for non-campaign Jobs,
+otherwise `{ name,
 brief, minDurationSeconds, maxDurationSeconds, requiredHashtags, captionMode,
 captionTemplate, ctaText, ctaTiming, hookMaxPercent, logoFile, posterFile }`
 with plain asset basenames; the checklist, campaign id, and snapshot version
@@ -322,6 +336,7 @@ curl -X POST http://localhost:3000/api/jobs \
   -F "aspectRatio=9:16" \
   -F "framingMode=smart" \
   -F "clipTemplate=title_card" \
+  -F "subtitlePreset=bold" \
   -F "campaignId=<campaign-id>"
 ```
 
@@ -345,6 +360,15 @@ overlays, strict duration, and campaign captions. The new Worker accepts old
 payloads without `campaign` unchanged. After the Worker is running, apply
 `npm run prisma:deploy` (or `prisma:migrate` in development) and start the new
 NestJS. No new environment variables, dependencies, or services are required.
+
+**Subtitle preset deploy order:** deploy the updated Worker **before** the new
+NestJS. The old Worker uses Pydantic `extra="ignore"` and would silently drop
+`options.subtitlePreset`, producing clips without subtitles; the new Worker
+accepts old payloads without `subtitlePreset` as `none`. Then apply the
+additive migration `20261230000000_add_job_subtitle_preset` via
+`npm run prisma:deploy` (or `prisma:migrate` in development) and start the new
+NestJS, followed by the frontend. The migration only adds the `SubtitlePreset`
+enum and `jobs.subtitlePreset` (default `none`); old Jobs are not backfilled.
 
 ### Environment
 
