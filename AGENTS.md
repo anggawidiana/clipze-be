@@ -6,7 +6,7 @@ This repository contains the Clipze backend. Read this file before making change
 
 - Project: Clipze Backend (`clipze-be`).
 - Scope: Backend repository only. The frontend is maintained separately and must not be implemented in this repository.
-- Architecture source of truth: follow the approved Clipze PRD and `architecture.md`. If this file conflicts with either, stop and ask for clarification rather than choosing an interpretation.
+- Architecture source of truth: follow the approved [Clipze PRD](https://github.com/anggawidiana/clipze-docs/blob/master/docs/prd.md) and `ARCHITECTURE.md`. If this file conflicts with either, stop and ask for clarification rather than choosing an interpretation.
 - Backend API and Job management: NestJS with TypeScript.
 - Database: PostgreSQL, accessed through Prisma ORM. Do not assume Prisma is already installed or configured in the current NestJS app; inspect the repository before using it.
 - Media/AI processing: a separate Python Worker process/service, planned under this backend repository. The `worker/` directory and its implementation may not exist yet.
@@ -91,7 +91,7 @@ Run NestJS commands from the `nestjs/` directory. These commands are taken from 
 - Do not assume the Worker communication payload, authentication mechanism, retry policy, timeout, or exact endpoint paths unless they are already defined in the current implementation or approved architecture.
 - Read configuration from environment variables. Never hardcode secrets, credentials, machine-specific paths, or private URLs.
 - Do not silently add dependencies. Ask first and explain why an existing dependency or standard-library option is insufficient.
-- Do not change API contracts, database schema, Job state transitions, filesystem layout, or processing behavior without checking the PRD and `architecture.md`.
+- Do not change API contracts, database schema, Job state transitions, filesystem layout, or processing behavior without checking the PRD and `ARCHITECTURE.md`.
 - Keep changes focused and reviewable. Do not refactor unrelated code while implementing a feature or fixing a bug.
 - Follow naming conventions already used by the project.
 
@@ -110,7 +110,7 @@ Run NestJS commands from the `nestjs/` directory. These commands are taken from 
 Do not change these without a human deciding first.
 
 - Product scope or acceptance criteria in the PRD.
-- The architecture decisions documented in `architecture.md`, including the in-memory sequential queue, separate Python Worker, internal HTTP communication, and shared local filesystem.
+- The architecture decisions documented in `ARCHITECTURE.md`, including the in-memory sequential queue, separate Python Worker, internal HTTP communication, and shared local filesystem.
 - Public API request/response contracts (including `/api/campaigns` and campaign fields on Job responses).
 - Campaign Kit product rules, field limits, overlay constants, duration strictness, caption template behavior, hashtag merge rules, snapshot semantics, or the Worker-before-NestJS deploy order.
 - Subtitle preset rules, accepted presets/defaults, fixed style constants, safe-area/layer order, CTA shift and poster hiding behavior, Phase 1 `id`/`en` language scope, subtitle failure/cleanup behavior, or the Worker-before-NestJS subtitle deploy order.

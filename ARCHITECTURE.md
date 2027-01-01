@@ -1,8 +1,8 @@
 # Architecture Overview
 
-Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah. Dokumen mengikuti keputusan arsitektur MVP pada PRD Clipze v1.5 beserta keputusan lanjutan per 24 November 2026 (tanpa autentikasi, tanpa penghapusan otomatis, endpoint daftar Job, dan retry sebagai Job baru). Pembaruan 29 November 2026 menetapkan kontrak internal NestJS–Worker, autentikasi endpoint internal, batas durasi video, dan perilaku antrean berurutan. Pembaruan 30 November 2026 menambahkan implementasi Python Worker (FastAPI, struktur modul, aturan durasi/aspect ratio, dan retry callback). Pembaruan 2 Desember 2026 menyelaraskan dokumentasi dengan implementasi aktual: endpoint klip berbasis `clipId`, ZIP di `/api/jobs/{id}/download`, tanpa `/api/status` publik, tanpa TTL, dan nama unduhan `clip-NN.mp4`. Pembaruan 3 Desember 2026 membatasi output LLM per chunk dan menaikkan timeout analisis agar video berdurasi 60 menit dapat selesai pada CPU. Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan. Pembaruan 18 Desember 2026 menambahkan penghapusan Job manual melalui `DELETE /api/jobs/{id}`: metadata Job, Clip, dan direktori Job dihapus permanen, sedangkan Job berstatus `running` ditolak dengan 409. Pembaruan 25 Desember 2026 menambahkan opsi framing `framingMode` (`pad`/`smart`, lalu `blur` sejak 1 Januari 2027) dengan smart reframe hybrid per shot (deteksi wajah YuNet melalui OpenCV, crop/blur-fill otomatis, fallback yang tidak menggagalkan Job). Pembaruan 27 Desember 2026 menambahkan opsi template klip `clipTemplate` (`none`/`title_card`): pada `title_card`, LLM diminta `hook_title` kondisional dalam panggilan analisis yang sama, lalu Worker merender banner putih penuh selebar kanvas di bagian atas video sebagai overlay PNG (Pillow + font Plus Jakarta Sans bundled) setelah framing selesai, sehingga thumbnail ikut memuat banner; hook tidak disimpan di DB/dikembalikan API dan template tidak dapat diubah setelah Job selesai. Pembaruan 28 Desember 2026 menambahkan caption posting otomatis dan hashtag per klip (`Clip.caption`/`Clip.hashtags`): diminta dalam panggilan analisis yang sama, kredit `Sumber: <sourceUrl>` untuk Job URL, read-only/copy-only di frontend, dan `captions.txt` di ZIP; Job lama tidak di-backfill. Pembaruan 29 Desember 2026 menambahkan Campaign Kit reusable: tabel `campaigns` + modul `campaigns` di NestJS (CRUD `/api/campaigns`, aset logo/poster di `data/campaigns/<id>/`), kolom Job `campaignId` (`ON DELETE SET NULL`) + `campaignSnapshot` (`JSONB`), penyalinan aset campaign ke direktori Job saat Job dibuat, payload Worker `options.campaign`, brief dalam panggilan analisis yang sama, durasi ketat tanpa toleransi, penggabungan hashtag wajib deterministik, caption template `{hook}`, serta overlay logo/poster/CTA dan batas hook pada `title_card`; Job lama/non-campaign tetap berperilaku v1.3.0. Pembaruan 30 Desember 2026 menambahkan preset subtitle otomatis Phase 1 (`subtitlePreset` `none`/`bold`/`clean`/`classic`, default API/DB `none`, default form frontend `bold`): subtitle dihasilkan dari word timestamp Whisper yang sama sebagai file ASS sementara (`.sub-NN.ass`) dan di-burn-in FFmpeg/libass pada encode yang sama sebelum overlay, dengan safe area bottom-center, pergeseran di atas CTA aktif, penyembunyian saat poster, skip berlog untuk bahasa di luar `id`/`en`, dan kegagalan subtitle yang menggagalkan Job; Job lama tidak di-backfill.
+Dokumen ini menjelaskan arsitektur repository **`clipze-be`**, yaitu backend Clipze yang mencakup NestJS sebagai API dan pengelola Job serta Python Worker sebagai proses pipeline media/AI. Frontend React berada di repository terpisah ([`clipze-fe`](https://github.com/anggawidiana/clipze-fe)) dan tidak dibahas di sini. Ruang lingkup produk, user story, dan acceptance criteria mengikuti [PRD Clipze](https://github.com/anggawidiana/clipze-docs/blob/master/docs/prd.md). Bagian yang belum diputuskan atau belum dijelaskan ditandai secara eksplisit dan tidak diasumsikan.
 
-Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah.
+Dokumen ini bersifat living document dan perlu diperbarui ketika implementasi atau keputusan arsitektur berubah. Riwayat perubahan ada di `git log`.
 
 ## 1. Project Structure
 
@@ -172,19 +172,11 @@ Retry tidak mengulang Job yang gagal. Retry membuat Job baru melalui `POST /api/
 
 ## 3. Core Components
 
-### 3.1. Frontend
+Frontend React berada di repository terpisah ([`clipze-fe`](https://github.com/anggawidiana/clipze-fe)); arsitektur dan detail implementasinya didokumentasikan di repository tersebut.
 
-**Name:** React Frontend (repository terpisah)
+### 3.1. Backend Services
 
-**Description:** Antarmuka pengguna untuk mengirim video atau URL, memilih opsi pemrosesan, memantau progress Job, melihat preview klip, dan mengunduh hasil. Frontend juga menampilkan daftar Job pada halaman My Projects (melalui `GET /api/jobs`) dan menyediakan aksi retry yang mengirim `POST /api/jobs` untuk membuat Job baru. Frontend berkomunikasi dengan NestJS melalui HTTP API dan tidak berkomunikasi langsung dengan Python Worker. Tidak ada halaman login atau register.
-
-**Technologies:** React.
-
-**Deployment:** Tidak ditentukan dalam PRD.
-
-### 3.2. Backend Services
-
-#### 3.2.1. NestJS API & Job Manager
+#### 3.1.1. NestJS API & Job Manager
 
 **Name:** NestJS API & Job Manager
 
@@ -194,7 +186,7 @@ Retry tidak mengulang Job yang gagal. Retry membuat Job baru melalui `POST /api/
 
 **Deployment:** Berjalan sebagai proses/service backend. Target host dan metode deployment belum ditentukan dalam PRD.
 
-#### 3.2.2. Python Worker
+#### 3.1.2. Python Worker
 
 **Name:** Python Worker
 
