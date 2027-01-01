@@ -87,3 +87,7 @@ From `worker/`:
 ## Deploying changes
 
 Some features require the Worker to be deployed **before** NestJS (Campaign Kit, subtitle presets). Check the deployment order in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`nestjs/README.md`](nestjs/README.md) before rolling out.
+
+## License
+
+[MIT](LICENSE) © 2027 A.A.Angga Widiana Putra. Bundled third-party assets keep their own licenses: the YuNet face detection model (`worker/src/clipze_worker/models/LICENSE`, MIT) and the Plus Jakarta Sans font (`worker/src/clipze_worker/assets/fonts/OFL.txt`, SIL OFL 1.1).
