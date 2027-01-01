@@ -9,7 +9,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
-import { extname } from 'node:path';
+import { basename, extname } from 'node:path';
 import {
   buildCampaignSnapshot,
   type CampaignSnapshot,
@@ -47,6 +47,21 @@ import {
 
 const MAX_ID_ATTEMPTS = 5;
 const MAX_ERROR_MESSAGE_LENGTH = 500;
+const MAX_TITLE_LENGTH = 200;
+
+function titleFromFileName(originalName: string): string | undefined {
+  const fileName = basename(originalName).trim();
+  const extension = extname(fileName);
+  const withoutExtension = (
+    extension ? fileName.slice(0, -extension.length) : fileName
+  ).trim();
+
+  if (!withoutExtension) {
+    return undefined;
+  }
+
+  return withoutExtension.slice(0, MAX_TITLE_LENGTH);
+}
 
 @Injectable()
 export class JobsService {
@@ -86,6 +101,7 @@ export class JobsService {
         const sourceFileName = file
           ? await this.files.moveUploadedFile(file, jobId)
           : null;
+        const uploadTitle = file ? titleFromFileName(file.originalname) : undefined;
         const jobDir = campaign ? this.files.jobDir(jobId) : null;
         const logoFile =
           campaign && jobDir
@@ -115,6 +131,7 @@ export class JobsService {
             inputType: hasFile ? 'upload' : 'url',
             sourceUrl: hasUrl ? (dto.sourceUrl ?? null) : null,
             sourceFileName,
+            ...(uploadTitle !== undefined ? { title: uploadTitle } : {}),
             durationSeconds: campaign ? null : (dto.durationSeconds ?? null),
             language: dto.language ?? null,
             aspectRatio: dto.aspectRatio ?? null,
@@ -334,12 +351,28 @@ export class JobsService {
       }
     }
 
+    const data: Prisma.JobUpdateManyMutationInput = {
+      stage: update.stage,
+      progress: Math.min(100, Math.max(0, Math.trunc(update.progress))),
+    };
+
+    if (update.title !== undefined) {
+      const title = update.title.trim().slice(0, MAX_TITLE_LENGTH);
+
+      if (title) {
+        data.title = title;
+      }
+    }
+
+    if (update.thumbnailPath !== undefined) {
+      data.thumbnailPath = this.files.assertStoredFileName(
+        update.thumbnailPath,
+      );
+    }
+
     const updated = await this.prisma.job.updateMany({
       where: { id: jobId, status: 'running' },
-      data: {
-        stage: update.stage,
-        progress: Math.min(100, Math.max(0, Math.trunc(update.progress))),
-      },
+      data,
     });
 
     return updated.count > 0 ? 'accepted' : 'ignored';
@@ -398,10 +431,20 @@ export class JobsService {
       return false;
     }
 
+    const existing = await this.prisma.job.findUnique({
+      where: { id: jobId },
+      select: { status: true, title: true },
+    });
+
+    if (!existing || existing.status !== 'running') {
+      return false;
+    }
+
     const thumbnailPath =
       result.thumbnailPath === undefined
         ? undefined
         : this.files.assertStoredFileName(result.thumbnailPath);
+    const title = existing.title?.trim() ? undefined : result.title;
 
     const updated = await this.prisma.job.updateMany({
       where: { id: jobId, status: 'running' },
@@ -410,7 +453,7 @@ export class JobsService {
         stage: 'done',
         progress: 100,
         finishedAt: new Date(),
-        ...(result.title !== undefined ? { title: result.title } : {}),
+        ...(title !== undefined ? { title } : {}),
         ...(thumbnailPath !== undefined ? { thumbnailPath } : {}),
         ...(result.engine !== undefined ? { engine: result.engine } : {}),
       },

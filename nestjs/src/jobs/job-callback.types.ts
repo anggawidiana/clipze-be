@@ -5,6 +5,8 @@ export interface JobProgressUpdate {
   stage: JobStage;
   progress: number;
   sourceDurationSeconds?: number;
+  title?: string;
+  thumbnailPath?: string;
 }
 
 /** A rendered Clip reported by the Worker. */

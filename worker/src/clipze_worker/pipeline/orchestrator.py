@@ -15,6 +15,7 @@ from ..models import (
 from ..paths import (
     ensure_job_dir,
     remove_source_files,
+    remove_source_thumbnail,
     remove_temp_files,
 )
 from ..progress import ProgressReporter
@@ -186,4 +187,5 @@ def process_job(
     )
 
     remove_source_files(job_dir)
+    remove_source_thumbnail(job_dir)
     remove_temp_files(job_dir)

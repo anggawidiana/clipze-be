@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
 from clipze_worker.pipeline.adapters import (
     WhisperTranscriber,
+    YtDlpDownloader,
     initial_prompt_for_language,
 )
 
@@ -71,6 +74,97 @@ def test_whisper_transcriber_passes_initial_prompt_for_explicit_language(
     assert transcript.language == "id"
     assert transcript.words[0].word == "Halo"
     assert fractions[-1] == 1.0
+
+
+def test_ytdlp_downloader_fetches_title_and_thumbnail_without_downloading(
+    monkeypatch,
+) -> None:
+    class FakeYoutubeDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            assert options["skip_download"] is True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def extract_info(self, url: str, download: bool = True):
+            assert download is False
+            return {
+                "title": "  Judul\nVideo Asli ",
+                "thumbnail": "https://example.com/thumb.jpg",
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
+    )
+
+    metadata = YtDlpDownloader().fetch_metadata(
+        "https://example.com/video", threading.Event()
+    )
+
+    assert metadata is not None
+    assert metadata.title == "Judul Video Asli"
+    assert metadata.thumbnail_url == "https://example.com/thumb.jpg"
+
+
+def test_ytdlp_downloader_falls_back_to_thumbnail_list(monkeypatch) -> None:
+    class FakeYoutubeDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def extract_info(self, url: str, download: bool = True):
+            return {
+                "title": "Video",
+                "thumbnails": [
+                    {"url": "https://example.com/small.jpg"},
+                    {"url": "https://example.com/large.jpg"},
+                ],
+            }
+
+    monkeypatch.setitem(
+        sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
+    )
+
+    metadata = YtDlpDownloader().fetch_metadata(
+        "https://example.com/video", threading.Event()
+    )
+
+    assert metadata is not None
+    assert metadata.thumbnail_url == "https://example.com/large.jpg"
+
+
+def test_ytdlp_downloader_metadata_failure_returns_none(monkeypatch) -> None:
+    class FailingYoutubeDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def extract_info(self, url: str, download: bool = True):
+            raise RuntimeError("metadata down")
+
+    monkeypatch.setitem(
+        sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FailingYoutubeDL)
+    )
+
+    assert (
+        YtDlpDownloader().fetch_metadata(
+            "https://example.com/video", threading.Event()
+        )
+        is None
+    )
 
 
 def test_whisper_transcriber_omits_initial_prompt_for_auto_language(settings) -> None:

@@ -30,6 +30,49 @@ def test_health_is_public(client) -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_source_preview_returns_title_and_thumbnail(
+    client, monkeypatch
+) -> None:
+    import clipze_worker.app as app_module
+
+    monkeypatch.setattr(
+        app_module,
+        "build_source_preview",
+        lambda url, downloader: ("Judul Video", b"jpeg"),
+    )
+
+    response = client.post(
+        "/internal/source-preview",
+        json={"url": "https://example.com/video"},
+        headers=headers(),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "title": "Judul Video",
+        "thumbnailUrl": "data:image/jpeg;base64,anBlZw==",
+    }
+
+
+def test_source_preview_requires_the_internal_token(client) -> None:
+    response = client.post(
+        "/internal/source-preview",
+        json={"url": "https://example.com/video"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_source_preview_rejects_non_http_urls(client) -> None:
+    response = client.post(
+        "/internal/source-preview",
+        json={"url": "file:///etc/passwd"},
+        headers=headers(),
+    )
+
+    assert response.status_code == 422
+
+
 def test_internal_endpoints_require_the_token(client) -> None:
     assert client.post("/internal/jobs", json=payload()).status_code == 401
 

@@ -320,7 +320,33 @@ describe('JobsService', () => {
           data: expect.objectContaining({
             inputType: 'upload',
             sourceFileName: 'source.mp4',
+            title: 'video',
           }),
+        }),
+      );
+    });
+
+    it('derives the upload title from the original file name without extension', async () => {
+      const file = {
+        path: '/tmp/upload',
+        originalname: 'Rapat Koordinasi Tim.mp4',
+        mimetype: 'video/mp4',
+      } as Express.Multer.File;
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(
+        createJob({
+          inputType: 'upload',
+          sourceUrl: null,
+          sourceFileName: 'source.mp4',
+          title: 'Rapat Koordinasi Tim',
+        }),
+      );
+
+      await service.create({}, file);
+
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ title: 'Rapat Koordinasi Tim' }),
         }),
       );
     });
@@ -695,6 +721,31 @@ describe('JobsService', () => {
       });
     });
 
+    it('stores the source title and thumbnail reported while running', async () => {
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.applyProgress(JOB_ID, {
+        stage: 'prepare',
+        progress: 0,
+        title: '  Judul Video Asli  ',
+        thumbnailPath: 'source-thumbnail.jpg',
+      });
+
+      expect(result).toBe('accepted');
+      expect(files.assertStoredFileName).toHaveBeenCalledWith(
+        'source-thumbnail.jpg',
+      );
+      expect(prisma.job.updateMany).toHaveBeenCalledWith({
+        where: { id: JOB_ID, status: 'running' },
+        data: {
+          stage: 'prepare',
+          progress: 0,
+          title: 'Judul Video Asli',
+          thumbnailPath: 'source-thumbnail.jpg',
+        },
+      });
+    });
+
     it('ignores progress for a Job that is not running', async () => {
       prisma.job.updateMany.mockResolvedValue({ count: 0 });
 
@@ -796,6 +847,10 @@ describe('JobsService', () => {
 
   describe('markDone', () => {
     it('stores the final metadata and completes the Job', async () => {
+      prisma.job.findUnique.mockResolvedValue({
+        status: 'running',
+        title: null,
+      });
       prisma.job.updateMany.mockResolvedValue({ count: 1 });
 
       const accepted = await service.markDone(JOB_ID, {
@@ -816,6 +871,41 @@ describe('JobsService', () => {
           engine: 'ollama',
         }),
       });
+    });
+
+    it('keeps the source video title that was stored earlier', async () => {
+      prisma.job.findUnique.mockResolvedValue({
+        status: 'running',
+        title: 'Judul Video Asli',
+      });
+      prisma.job.updateMany.mockResolvedValue({ count: 1 });
+
+      const accepted = await service.markDone(JOB_ID, {
+        title: 'Judul Klip AI',
+        thumbnailPath: 'thumbnail.jpg',
+        engine: 'ollama',
+      });
+
+      expect(accepted).toBe(true);
+
+      const call = prisma.job.updateMany.mock.calls[0]?.[0] as {
+        data: Record<string, unknown>;
+      };
+
+      expect(call.data.title).toBeUndefined();
+      expect(call.data.thumbnailPath).toBe('thumbnail.jpg');
+    });
+
+    it('ignores completion for a Job that is not running', async () => {
+      prisma.job.findUnique.mockResolvedValue({
+        status: 'done',
+        title: 'Judul',
+      });
+
+      await expect(
+        service.markDone(JOB_ID, { title: 'Judul Baru' }),
+      ).resolves.toBe(false);
+      expect(prisma.job.updateMany).not.toHaveBeenCalled();
     });
   });
 

@@ -86,6 +86,7 @@ def test_process_job_reports_clips_and_complete(
     )
 
     def fake_prepare(settings, payload, job_dir, downloader, cancel, progress):
+        (job_dir / "source-thumbnail.jpg").write_bytes(b"source thumb")
         return SourceInfo(
             path=source,
             duration_seconds=60.0,
@@ -173,6 +174,7 @@ def test_process_job_reports_clips_and_complete(
     assert complete.engine == "Cloudflare @cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
     assert not source.exists()
+    assert not (job_dir / "source-thumbnail.jpg").exists()
     assert (job_dir / "transcript.json").exists()
     assert (job_dir / "clip-01.mp4").exists()
     assert (job_dir / "thumbnail.jpg").exists()

@@ -1,5 +1,13 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { JobStage } from '../../generated/prisma/client.js';
 import type { JobProgressUpdate } from '../../jobs/job-callback.types.js';
 
@@ -21,4 +29,14 @@ export class JobProgressDto implements JobProgressUpdate {
   @IsInt({ message: 'sourceDurationSeconds harus berupa bilangan bulat.' })
   @Min(1, { message: 'sourceDurationSeconds minimal 1.' })
   sourceDurationSeconds?: number;
+
+  @IsOptional()
+  @IsString({ message: 'title harus berupa teks.' })
+  @MaxLength(200, { message: 'title maksimal 200 karakter.' })
+  title?: string;
+
+  @IsOptional()
+  @IsString({ message: 'thumbnailPath harus berupa teks.' })
+  @MaxLength(255, { message: 'thumbnailPath maksimal 255 karakter.' })
+  thumbnailPath?: string;
 }

@@ -129,10 +129,36 @@ class JobPayload(BaseModel):
         return self
 
 
+class SourcePreviewRequest(BaseModel):
+    """Payload sent by NestJS to `POST /internal/source-preview`."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        trimmed = value.strip()
+        lowered = trimmed.lower()
+
+        if not (lowered.startswith("http://") or lowered.startswith("https://")):
+            raise ValueError("url harus berupa URL HTTP/HTTPS.")
+
+        return trimmed
+
+
+class SourcePreviewResponse(BaseModel):
+    title: str | None = None
+    thumbnailUrl: str | None = None
+
+
 class ProgressCallback(BaseModel):
     stage: Stage
     progress: int = Field(ge=0, le=100)
     sourceDurationSeconds: int | None = Field(default=None, ge=1)
+    title: str | None = Field(default=None, max_length=200)
+    thumbnailPath: str | None = Field(default=None, max_length=255)
 
 
 class ClipCallback(BaseModel):

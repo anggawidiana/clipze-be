@@ -10,6 +10,7 @@ The Worker never talks to PostgreSQL and never exposes a public API.
 ## Pipeline
 
 ```text
+POST /internal/source-preview  best-effort title + JPEG thumbnail for Pre-processing (no Job/files)
 POST /internal/jobs
   prepare    resolve/upload source, yt-dlp download, ffprobe
   transcribe extract audio, faster-whisper with word timestamps
@@ -131,6 +132,7 @@ INTERNAL_API_TOKEN=change-me
 ```text
 data/jobs/<job-id>/
 ├── source.<ext>            # deleted after a successful render
+├── source-thumbnail.jpg    # source thumbnail/frame, deleted after a successful render
 ├── campaign-logo.<ext>     # campaign copy, only for campaign Jobs with a logo
 ├── campaign-poster.<ext>   # campaign copy, only for campaign Jobs with a poster
 ├── transcript.json         # kept

@@ -8,6 +8,7 @@ from .models import JOB_ID_PATTERN
 
 TEMP_FILE_NAMES = ("audio.wav",)
 TEMP_FILE_SUFFIXES = (".part", ".ytdl", ".tmp", ".progress")
+SOURCE_THUMBNAIL_FILE_NAME = "source-thumbnail.jpg"
 
 
 def ensure_job_dir(settings: Settings, job_id: str) -> Path:
@@ -56,6 +57,10 @@ def source_files(job_dir: Path) -> list[Path]:
 def remove_source_files(job_dir: Path) -> None:
     for path in source_files(job_dir):
         path.unlink(missing_ok=True)
+
+
+def remove_source_thumbnail(job_dir: Path) -> None:
+    (job_dir / SOURCE_THUMBNAIL_FILE_NAME).unlink(missing_ok=True)
 
 
 def remove_temp_files(job_dir: Path) -> None:

@@ -84,6 +84,7 @@ Error:
 
 | Method | Path | Description |
 | --- | --- | --- |
+| `POST` | `/api/jobs/source-preview` | Best-effort source title + thumbnail for Pre-processing (no Job created) |
 | `POST` | `/api/jobs` | Create a Job from a video file or public URL |
 | `GET` | `/api/jobs?page=1&limit=20` | List Jobs for My Projects |
 | `GET` | `/api/jobs/:id` | Job status, progress, and clips |
@@ -211,18 +212,26 @@ PostgreSQL and `DATA_DIR/jobs/<job-id>` until removed manually through
 assets in `DATA_DIR/campaigns/<campaign-id>/` are removed when the campaign is
 deleted; deleting a Job never deletes a campaign, and deleting a campaign never
 deletes Job asset copies. After a successful render the Worker deletes
-`source.*`; a failed Job keeps its source file. `transcript.json`, clips, and
-`thumbnail.jpg` are kept, along with `campaign-logo.*`/`campaign-poster.*`
-copies for campaign Jobs.
+`source.*`; a failed Job keeps its source file. `source-thumbnail.jpg` is
+reported as the Job thumbnail while it is processing and deleted after a
+successful render, when `thumbnail.jpg` replaces it. `transcript.json`, clips,
+and `thumbnail.jpg` are kept, along with `campaign-logo.*`/`campaign-poster.*`
+copies for campaign Jobs. Upload Jobs get an initial title from the original
+file name (without extension); URL Jobs get the source video title reported by
+the Worker during `prepare`. A completed Job keeps that title; the Worker's
+clip title is only used as a fallback when no title was set earlier.
 
 ### Internal Worker API
 
-These endpoints are not public API: they are mounted outside the `/api` prefix
-and require the `X-Internal-Token` header matching `INTERNAL_API_TOKEN`.
+Endpoints under `/internal/source-preview` are called by NestJS on the Worker
+(not mounted in NestJS). The Worker also calls back the NestJS endpoints below.
+These endpoints are not public API: they require the `X-Internal-Token` header
+matching `INTERNAL_API_TOKEN`.
 
 | Method | Path | Body |
 | --- | --- | --- |
-| `POST` | `/internal/jobs/:id/progress` | `{ stage, progress, sourceDurationSeconds? }` |
+| `POST` | `{WORKER_URL}/internal/source-preview` | `{ url }` → `{ title?, thumbnailUrl? }` (best-effort, no Job or files) |
+| `POST` | `/internal/jobs/:id/progress` | `{ stage, progress, sourceDurationSeconds?, title?, thumbnailPath? }` |
 | `POST` | `/internal/jobs/:id/clips` | `{ clips: [{ order, title?, reason?, score, startSeconds, endSeconds, fileName, caption?, hashtags? }] }` — `caption` max 1000 chars, `hashtags` max 10 items @ max 31 chars; omitted fields are stored as `null`/`[]` |
 | `POST` | `/internal/jobs/:id/complete` | `{ title?, thumbnailPath?, engine? }` |
 | `POST` | `/internal/jobs/:id/fail` | `{ message }` |

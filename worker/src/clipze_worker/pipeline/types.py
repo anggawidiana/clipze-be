@@ -28,6 +28,12 @@ class SourceInfo:
 
 
 @dataclass(frozen=True)
+class SourceMetadata:
+    title: str | None
+    thumbnail_url: str | None
+
+
+@dataclass(frozen=True)
 class TranscriptWord:
     start: float
     end: float

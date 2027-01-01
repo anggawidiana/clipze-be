@@ -17,7 +17,7 @@ from ..errors import (
     LlmUnavailableError,
     NoSpeechError,
 )
-from .types import Transcript, TranscriptSegment, TranscriptWord
+from .types import SourceMetadata, Transcript, TranscriptSegment, TranscriptWord
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,10 @@ def initial_prompt_for_language(language: str | None) -> str | None:
 
 
 class Downloader(Protocol):
+    def fetch_metadata(
+        self, url: str, cancel: threading.Event
+    ) -> SourceMetadata | None: ...
+
     def download(
         self,
         url: str,
@@ -75,8 +79,70 @@ class _DownloadCancelled(Exception):
     pass
 
 
+def _pick_thumbnail_url(info: dict[str, Any]) -> str | None:
+    thumbnail = info.get("thumbnail")
+
+    if isinstance(thumbnail, str) and thumbnail.strip():
+        return thumbnail.strip()
+
+    thumbnails = info.get("thumbnails")
+
+    if isinstance(thumbnails, list):
+        for item in reversed(thumbnails):
+            if isinstance(item, dict):
+                url = item.get("url")
+
+                if isinstance(url, str) and url.strip():
+                    return url.strip()
+
+    return None
+
+
 class YtDlpDownloader:
     """Downloads a public video URL into the Job directory with yt-dlp."""
+
+    def fetch_metadata(
+        self, url: str, cancel: threading.Event
+    ) -> SourceMetadata | None:
+        """Reads the source video title and thumbnail URL without downloading."""
+
+        import yt_dlp
+
+        if cancel.is_set():
+            raise Cancelled()
+
+        options: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "skip_download": True,
+            "socket_timeout": 30,
+        }
+
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as error:
+            logger.warning("yt-dlp gagal mengambil metadata %s: %s", url, error)
+            return None
+
+        if cancel.is_set():
+            raise Cancelled()
+
+        if not isinstance(info, dict):
+            return None
+
+        raw_title = info.get("title")
+        title = (
+            " ".join(raw_title.split())[:200]
+            if isinstance(raw_title, str) and raw_title.strip()
+            else None
+        )
+
+        return SourceMetadata(
+            title=title,
+            thumbnail_url=_pick_thumbnail_url(info),
+        )
 
     def download(
         self,

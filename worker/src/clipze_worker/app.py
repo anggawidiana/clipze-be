@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import logging
 from contextlib import asynccontextmanager
 from typing import Protocol
@@ -10,9 +11,17 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .auth import verify_internal_token
 from .config import Settings, get_settings
-from .models import JOB_ID_PATTERN, AckResponse, JobPayload
+from .models import (
+    JOB_ID_PATTERN,
+    AckResponse,
+    JobPayload,
+    SourcePreviewRequest,
+    SourcePreviewResponse,
+)
 from .nestjs import CallbackClient
+from .pipeline.adapters import YtDlpDownloader
 from .pipeline.factory import build_components
+from .pipeline.prepare import build_source_preview
 from .runner import DuplicateJobError, JobRunner
 
 logger = logging.getLogger(__name__)
@@ -98,6 +107,23 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post(
+        "/internal/source-preview",
+        response_model=SourcePreviewResponse,
+        response_model_exclude_none=True,
+    )
+    def source_preview(
+        payload: SourcePreviewRequest,
+        _: None = Depends(verify_internal_token),
+    ) -> SourcePreviewResponse:
+        title, jpeg = build_source_preview(payload.url, YtDlpDownloader())
+        thumbnail_url = (
+            f"data:image/jpeg;base64,{base64.b64encode(jpeg).decode('ascii')}"
+            if jpeg
+            else None
+        )
+        return SourcePreviewResponse(title=title, thumbnailUrl=thumbnail_url)
 
     @app.post(
         "/internal/jobs",

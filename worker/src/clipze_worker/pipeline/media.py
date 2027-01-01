@@ -557,6 +557,45 @@ def create_thumbnail(
         raise ProcessingTimeoutError() from error
 
 
+def create_source_thumbnail(
+    settings: Settings,
+    source: Path,
+    destination: Path,
+    at_seconds: float,
+    cancel: threading.Event,
+) -> bool:
+    """Extracts a small JPEG frame from the source video; never raises."""
+
+    args = [
+        settings.ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-nostdin",
+        "-y",
+        "-ss",
+        f"{max(0.0, at_seconds):.3f}",
+        "-i",
+        str(source),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=640:-2",
+        "-q:v",
+        "3",
+        str(destination),
+    ]
+
+    try:
+        _run_process(args, cancel, timeout=120)
+    except (ProcessError, ProcessingTimeoutError) as error:
+        logger.warning("Pembuatan thumbnail sumber gagal: %s", error)
+        destination.unlink(missing_ok=True)
+        return False
+
+    return destination.is_file() and destination.stat().st_size > 0
+
+
 def verify_rendered_clip(
     settings: Settings,
     path: Path,

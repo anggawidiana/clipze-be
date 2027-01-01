@@ -27,12 +27,17 @@ import {
 } from './clip-captions.js';
 import { CreateJobDto } from './dto/create-job.dto.js';
 import { JobListQueryDto } from './dto/job-list-query.dto.js';
+import { SourcePreviewDto } from './dto/source-preview.dto.js';
 import { THUMBNAIL_CONTENT_TYPES } from './job-file.constants.js';
 import { JobFilesService } from './job-files.service.js';
 import type { JobDetailResponse, JobSummaryResponse } from './job.mapper.js';
 import { jobUploadOptions } from './job-upload.config.js';
 import { JobsService } from './jobs.service.js';
 import { UploadCleanupInterceptor } from './upload-cleanup.interceptor.js';
+import {
+  WorkerDispatchService,
+  type SourcePreviewResult,
+} from './worker-dispatch.service.js';
 
 @Controller('jobs')
 export class JobsController {
@@ -41,6 +46,7 @@ export class JobsController {
   constructor(
     private readonly jobs: JobsService,
     private readonly files: JobFilesService,
+    private readonly worker: WorkerDispatchService,
   ) {}
 
   @Post()
@@ -53,6 +59,15 @@ export class JobsController {
     @UploadedFile() file?: Express.Multer.File,
   ): Promise<ApiResult<JobDetailResponse>> {
     return this.jobs.create(dto, file);
+  }
+
+  @Post('source-preview')
+  @HttpCode(200)
+  async sourcePreview(
+    @Body() dto: SourcePreviewDto,
+  ): Promise<ApiResult<SourcePreviewResult>> {
+    const preview = await this.worker.fetchSourcePreview(dto.sourceUrl);
+    return new ApiResult(preview);
   }
 
   @Get()
@@ -142,7 +157,7 @@ export class JobsController {
 
     response.setHeader('Content-Type', contentType);
     response.setHeader('Content-Length', fileSize);
-    response.setHeader('Cache-Control', 'public, max-age=3600');
+    response.setHeader('Cache-Control', 'no-cache');
 
     return new StreamableFile(createReadStream(filePath));
   }

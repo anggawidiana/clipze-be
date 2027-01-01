@@ -26,6 +26,11 @@ export class WorkerRejectedError extends Error {
   }
 }
 
+export interface SourcePreviewResult {
+  title: string | null;
+  thumbnailUrl: string | null;
+}
+
 export interface WorkerJobPayload {
   jobId: string;
   inputType: Job['inputType'];
@@ -93,6 +98,62 @@ export class WorkerDispatchService {
       }
 
       await this.handleFailure(job.id, error);
+    }
+  }
+
+  /**
+   * Asks the Worker for the source video title and thumbnail before a Job is
+   * created. Failures are non-fatal: the Pre-processing form falls back to its
+   * placeholder while the Job itself still resolves metadata during prepare.
+   */
+  async fetchSourcePreview(sourceUrl: string): Promise<SourcePreviewResult> {
+    const workerUrl = env.workerUrl;
+
+    if (!workerUrl) {
+      return { title: null, thumbnailUrl: null };
+    }
+
+    try {
+      const response = await fetch(new URL('/internal/source-preview', workerUrl), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...this.internalHeaders(),
+        },
+        body: JSON.stringify({ url: sourceUrl }),
+        signal: AbortSignal.timeout(env.workerDispatchTimeoutMs),
+      });
+
+      if (!response.ok) {
+        this.logger.warn(
+          `Worker menolak pratinjau sumber dengan status HTTP ${response.status}.`,
+        );
+        return { title: null, thumbnailUrl: null };
+      }
+
+      const payload = (await response.json()) as {
+        title?: unknown;
+        thumbnailUrl?: unknown;
+      };
+      const rawTitle =
+        typeof payload.title === 'string' ? payload.title.trim() : '';
+      const thumbnailUrl =
+        typeof payload.thumbnailUrl === 'string' &&
+        payload.thumbnailUrl.startsWith('data:image/jpeg;base64,')
+          ? payload.thumbnailUrl
+          : null;
+
+      return {
+        title: rawTitle ? rawTitle.slice(0, 200) : null,
+        thumbnailUrl,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Gagal mengambil pratinjau sumber dari Worker: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return { title: null, thumbnailUrl: null };
     }
   }
 

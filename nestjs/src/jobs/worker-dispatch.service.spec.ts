@@ -92,6 +92,58 @@ describe('WorkerDispatchService', () => {
     }
   });
 
+  it('fetches a source preview from the Worker', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        title: '  Judul Video  ',
+        thumbnailUrl: 'data:image/jpeg;base64,anBlZw==',
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { service } = createService(createJob());
+
+    await expect(
+      service.fetchSourcePreview('https://example.com/video'),
+    ).resolves.toEqual({
+      title: 'Judul Video',
+      thumbnailUrl: 'data:image/jpeg;base64,anBlZw==',
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as [
+      URL,
+      { method: string; headers: Record<string, string>; body: string },
+    ];
+    expect(String(url)).toBe('http://worker.test/internal/source-preview');
+    expect(init.method).toBe('POST');
+    expect(init.headers['x-internal-token']).toBe('secret-token');
+    expect(JSON.parse(init.body)).toEqual({
+      url: 'https://example.com/video',
+    });
+  });
+
+  it('falls back to an empty source preview when the Worker fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    const { service } = createService(createJob());
+
+    await expect(
+      service.fetchSourcePreview('https://example.com/video'),
+    ).resolves.toEqual({ title: null, thumbnailUrl: null });
+  });
+
+  it('falls back to an empty source preview when the Worker is not configured', async () => {
+    delete process.env.WORKER_URL;
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { service } = createService(createJob());
+
+    await expect(
+      service.fetchSourcePreview('https://example.com/video'),
+    ).resolves.toEqual({ title: null, thumbnailUrl: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('keeps Jobs queued when the Worker is not configured', async () => {
     delete process.env.WORKER_URL;
     const fetchMock = vi.fn();

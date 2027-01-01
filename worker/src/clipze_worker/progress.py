@@ -49,6 +49,9 @@ class ProgressReporter:
         stage: Stage,
         fraction: float,
         source_duration_seconds: int | None = None,
+        *,
+        title: str | None = None,
+        thumbnail_path: str | None = None,
     ) -> None:
         if self._cancel.is_set():
             raise Cancelled()
@@ -65,11 +68,13 @@ class ProgressReporter:
 
         self._stage_index = stage_index
         self._last_progress = value
+        has_metadata = title is not None or thumbnail_path is not None
 
         if (
             self._last_stage == stage
             and self._last_sent == value
             and source_duration_seconds is None
+            and not has_metadata
         ):
             return
 
@@ -77,6 +82,8 @@ class ProgressReporter:
             stage=stage,
             progress=value,
             sourceDurationSeconds=source_duration_seconds,
+            title=title,
+            thumbnailPath=thumbnail_path,
         )
         self._sink.send_progress(self._job_id, update)
         self._last_stage = stage

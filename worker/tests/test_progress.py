@@ -90,6 +90,23 @@ def test_source_duration_is_always_reported() -> None:
     assert sink.updates[0].sourceDurationSeconds == 120
 
 
+def test_source_metadata_is_reported_even_without_progress_change() -> None:
+    sink = RecordingSink()
+    reporter = ProgressReporter(sink, JOB_ID, threading.Event())
+
+    reporter.report("prepare", 0.0)
+    reporter.report(
+        "prepare",
+        0.0,
+        title="Judul Video",
+        thumbnail_path="source-thumbnail.jpg",
+    )
+
+    assert len(sink.updates) == 2
+    assert sink.updates[1].title == "Judul Video"
+    assert sink.updates[1].thumbnailPath == "source-thumbnail.jpg"
+
+
 def test_cancelled_job_does_not_send_progress() -> None:
     sink = RecordingSink()
     cancel = threading.Event()
