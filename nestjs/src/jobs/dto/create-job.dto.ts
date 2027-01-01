@@ -47,7 +47,7 @@ export class CreateJobDto {
 
   @IsOptional()
   @IsIn(FRAMING_MODES, {
-    message: 'framingMode harus salah satu dari pad atau smart.',
+    message: 'framingMode harus salah satu dari pad, smart, atau blur.',
   })
   framingMode?: string;
 

@@ -273,6 +273,23 @@ describe('JobsService', () => {
       expect(result.data.framingMode).toBe('smart');
     });
 
+    it('stores the blur framing mode when requested', async () => {
+      prisma.job.findUnique.mockResolvedValue(null);
+      prisma.job.create.mockResolvedValue(createJob({ framingMode: 'blur' }));
+
+      const result = await service.create({
+        sourceUrl: 'https://example.com/video.mp4',
+        framingMode: 'blur',
+      });
+
+      expect(prisma.job.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ framingMode: 'blur' }),
+        }),
+      );
+      expect(result.data.framingMode).toBe('blur');
+    });
+
     it('moves an uploaded file into the job directory', async () => {
       const file = {
         path: '/tmp/upload',

@@ -19,6 +19,7 @@ from clipze_worker.pipeline.reframe import (
     FramingShot,
     SampledFaces,
     ShotKind,
+    build_blur_fill_plan,
     build_filter_complex,
     compute_base_crop,
     parse_scene_times,
@@ -288,6 +289,22 @@ def test_build_filter_complex_blur_fill() -> None:
     assert "overlay=(W-w)/2:(H-h)/2" in graph
     assert graph.endswith("format=yuv420p[vout]")
     assert "trim=" not in graph
+
+
+def test_build_blur_fill_plan_covers_entire_clip_without_zoom() -> None:
+    plan = build_blur_fill_plan(2.5)
+
+    assert len(plan) == 1
+    shot = plan[0]
+    assert (shot.start, shot.end, shot.kind) == (0.0, 2.5, ShotKind.BLUR_FILL)
+
+    graph = build_filter_complex(plan, 1080, 1920)
+
+    assert "scale=1080:1920:force_original_aspect_ratio=decrease" in graph
+    assert "scale=1080:1920:force_original_aspect_ratio=increase" in graph
+    assert "trim=" not in graph
+    assert graph.endswith("format=yuv420p[vout]")
+    assert build_blur_fill_plan(0.0) == ()
 
 
 def test_build_filter_complex_multi_shot_trims_and_concats() -> None:

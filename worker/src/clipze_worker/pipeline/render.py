@@ -23,7 +23,7 @@ from .overlays import (
     hook_window_seconds,
     render_cta_png,
 )
-from .reframe import plan_clip_framing
+from .reframe import build_blur_fill_plan, plan_clip_framing
 from .subtitles import (
     DEFAULT_SUBTITLE_FONT_DIR,
     SUBTITLE_PRESETS,
@@ -145,7 +145,9 @@ def render_clips(
             framing = None
             render_report = clip_report
 
-            if (
+            if framing_mode == "blur":
+                framing = build_blur_fill_plan(clip_duration)
+            elif (
                 framing_mode == "smart"
                 and detector is not None
                 and source.width

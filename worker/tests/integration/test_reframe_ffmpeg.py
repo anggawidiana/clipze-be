@@ -13,6 +13,7 @@ from clipze_worker.pipeline.reframe import (
     CropKeyframe,
     FramingShot,
     ShotKind,
+    build_blur_fill_plan,
     detect_shots,
     plan_clip_framing,
 )
@@ -167,6 +168,53 @@ def test_blocking_blur_fill_has_no_black_bars(settings, cancel_event, tmp_path) 
 
     for corner in corners:
         assert not is_dark(corner)
+
+
+def test_blur_fill_plan_blurs_background_without_zooming_foreground(
+    settings, cancel_event, tmp_path
+) -> None:
+    require_ffmpeg()
+    source = tmp_path / "source.mp4"
+    make_wide_source(source)
+    blur_clip = tmp_path / "clip-blur-mode.mp4"
+    pad_clip = tmp_path / "clip-pad-compare.mp4"
+
+    render_clip(
+        settings,
+        source,
+        blur_clip,
+        0.0,
+        2.0,
+        1080,
+        1920,
+        cancel_event,
+        framing=build_blur_fill_plan(2.0),
+    )
+    render_clip(
+        settings,
+        source,
+        pad_clip,
+        0.0,
+        2.0,
+        1080,
+        1920,
+        cancel_event,
+    )
+
+    verify_rendered_clip(settings, blur_clip, 1080, 1920, 2.0, cancel_event)
+
+    blur_frame = grab_frame(settings, blur_clip, 1.0, 1080, 1920)
+    pad_frame = grab_frame(settings, pad_clip, 1.0, 1080, 1920)
+
+    assert not is_dark(blur_frame[0, 0])
+    assert not is_dark(blur_frame[-1, -1])
+    assert is_dark(pad_frame[0, 0])
+    assert is_dark(pad_frame[-1, -1])
+
+    # The foreground keeps the same fitted (non-zoomed) geometry as pad mode.
+    blur_center = blur_frame[640:1280, 240:840].astype(np.float32)
+    pad_center = pad_frame[640:1280, 240:840].astype(np.float32)
+    assert np.abs(blur_center - pad_center).mean() < 20.0
 
 
 def test_pad_render_keeps_black_bars(settings, cancel_event, tmp_path) -> None:

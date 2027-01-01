@@ -245,6 +245,74 @@ def test_render_clips_pad_mode_skips_detection(settings, tmp_path, monkeypatch) 
     assert captured["framing"] is None
 
 
+def test_render_clips_blur_mode_uses_blur_fill_plan_without_detection(
+    settings, tmp_path, monkeypatch
+) -> None:
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"source")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    captured: dict[str, object] = {}
+
+    def fail_detector(*args, **kwargs):
+        raise AssertionError("detektor tidak boleh dibuat pada mode blur")
+
+    def fail_plan(*args, **kwargs):
+        raise AssertionError("planning smart tidak boleh dipanggil pada mode blur")
+
+    monkeypatch.setattr(render, "YuNetFaceDetector", fail_detector)
+    monkeypatch.setattr(render, "plan_clip_framing", fail_plan)
+
+    def fake_render_clip(
+        settings,
+        source,
+        destination,
+        start,
+        end,
+        width,
+        height,
+        cancel,
+        on_fraction=None,
+        framing=None,
+        overlays=(),
+    ):
+        captured["framing"] = framing
+        destination.write_bytes(b"clip")
+
+    monkeypatch.setattr(render, "render_clip", fake_render_clip)
+    monkeypatch.setattr(
+        render,
+        "verify_rendered_clip",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        render,
+        "create_thumbnail",
+        lambda *args, **kwargs: None,
+    )
+
+    render.render_clips(
+        settings,
+        make_source(source_path),
+        [make_candidate()],
+        "9:16",
+        job_dir,
+        threading.Event(),
+        StubProgress(),
+        framing_mode="blur",
+    )
+
+    assert captured["framing"] == (
+        FramingShot(
+            start=0.0,
+            end=3.0,
+            kind=ShotKind.BLUR_FILL,
+            crop_width=0,
+            crop_height=0,
+        ),
+    )
+
+
 def test_render_clips_smart_without_source_dimensions_uses_pad(
     settings, tmp_path, monkeypatch
 ) -> None:

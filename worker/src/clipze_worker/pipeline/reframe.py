@@ -90,6 +90,26 @@ def compute_base_crop(
     return base_w, base_h
 
 
+def build_blur_fill_plan(duration: float) -> ClipFramingPlan:
+    """Whole-clip blur-fill framing without zooming the source content.
+
+    The full source frame is fitted inside the canvas and centered over a
+    blurred, cropped copy of the same video filling the background.
+    """
+    if duration <= 0:
+        return ()
+
+    return (
+        FramingShot(
+            start=0.0,
+            end=duration,
+            kind=ShotKind.BLUR_FILL,
+            crop_width=0,
+            crop_height=0,
+        ),
+    )
+
+
 def plan_clip_framing(
     settings: Settings,
     source_path: Path,
@@ -713,6 +733,7 @@ __all__ = [
     "FramingShot",
     "SampledFaces",
     "ShotKind",
+    "build_blur_fill_plan",
     "build_filter_complex",
     "build_shot_filters",
     "compute_base_crop",

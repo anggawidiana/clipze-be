@@ -355,6 +355,27 @@ describe('Jobs (e2e)', () => {
     expect(item?.framingMode).toBe('smart');
   });
 
+  it('stores a blur framingMode and returns it in detail and list', async () => {
+    const job = await createUrlJob({ framingMode: 'blur' });
+
+    expect(job.framingMode).toBe('blur');
+
+    const detail = await request(app.getHttpServer())
+      .get(apiUrl(`/jobs/${job.id}`))
+      .expect(200);
+
+    expect((detail.body as { data: JobBody }).data.framingMode).toBe('blur');
+
+    const list = await request(app.getHttpServer())
+      .get(apiUrl('/jobs?page=1&limit=100'))
+      .expect(200);
+    const item = (list.body as ListBody).data.find(
+      (entry) => entry.id === job.id,
+    );
+
+    expect(item?.framingMode).toBe('blur');
+  });
+
   it('rejects an unsupported framingMode', async () => {
     const response = await request(app.getHttpServer())
       .post(apiUrl('/jobs'))
@@ -368,7 +389,7 @@ describe('Jobs (e2e)', () => {
       success: false,
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'framingMode harus salah satu dari pad atau smart.',
+        message: 'framingMode harus salah satu dari pad, smart, atau blur.',
       },
     });
   });

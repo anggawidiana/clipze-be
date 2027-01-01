@@ -118,7 +118,10 @@ export class JobsService {
             durationSeconds: campaign ? null : (dto.durationSeconds ?? null),
             language: dto.language ?? null,
             aspectRatio: dto.aspectRatio ?? null,
-            framingMode: dto.framingMode === 'smart' ? 'smart' : 'pad',
+            framingMode:
+              dto.framingMode === 'smart' || dto.framingMode === 'blur'
+                ? dto.framingMode
+                : 'pad',
             clipTemplate:
               dto.clipTemplate === 'title_card' ? 'title_card' : 'none',
             subtitlePreset:

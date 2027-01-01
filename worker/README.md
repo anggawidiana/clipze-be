@@ -187,7 +187,10 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
   same video) when faces are far apart or none are detected. Same-as-target
   aspect ratios skip detection and use the full frame. Smart reframe never adds
   zoom beyond the full crop and never fails a Job — planning/detection errors
-  fall back to `pad`/blur-fill, while cancellation still propagates.
+  fall back to `pad`/blur-fill, while cancellation still propagates. `blur`
+  applies blur-fill to the whole clip: the full source frame is fitted without
+  zoom/crop over a blurred copy of the same video, with no face/scene
+  detection.
 - Clip template: `clipTemplate` in `options` is `none` (default when omitted)
   or `title_card`. With `none`, clips render without text overlay and the LLM
   prompt/schema are unchanged (unless a campaign caption template contains
@@ -202,7 +205,8 @@ There is no TTL or automatic cleanup of Job directories. Rendered clips,
   banner is static for the entire clip; for campaign Jobs with
   `hookMaxPercent`, it is only visible for the initial `max(1 s,
   hookMaxPercent% x clip duration)` of the clip. The banner PNG is overlaid by
-  FFmpeg after framing finishes, so it works for `pad` and `smart`; thumbnails
+  FFmpeg after framing finishes, so it works for `pad`, `smart`, and `blur`;
+  thumbnails
   inherit it. Banner text falls back from `hook_title` to clip `title` to
   `Klip N`; an invalid/missing hook never discards the clip. `hook_title` is
   not stored in the database or returned by callbacks/API.

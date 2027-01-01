@@ -117,7 +117,7 @@ Optional processing options:
 | `durationSeconds` | `15`, `30`, `60` |
 | `language` | `auto`, `id`, `en` |
 | `aspectRatio` | `9:16`, `1:1`, `16:9` |
-| `framingMode` | `pad` (default), `smart` |
+| `framingMode` | `pad` (default), `smart`, `blur` |
 | `clipTemplate` | `none` (default), `title_card` |
 | `subtitlePreset` | `none` (default), `bold`, `clean`, `classic` |
 | `campaignId` | Optional 12-hex campaign id; `null`/empty = no campaign |
@@ -144,6 +144,8 @@ static/group crop when all faces fit the full target-ratio crop, a crop that
 follows a single moving subject (no extra zoom), or blur-fill (full frame over a
 blurred copy of the same video) when faces are far apart or none are detected.
 Detection/planning failures fall back to `pad`/blur-fill and never fail the Job.
+`framingMode=blur` applies blur-fill to the whole clip (full frame without zoom
+over a blurred copy of the same video) with no face/scene detection.
 Job responses (detail and list) also include `framingMode`.
 
 `clipTemplate=title_card` renders a white full-width banner at the top of each

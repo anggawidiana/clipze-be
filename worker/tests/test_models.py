@@ -82,9 +82,10 @@ def test_duration_option_is_limited_to_presets() -> None:
         JobOptions(durationSeconds=45)
 
 
-def test_framing_mode_accepts_pad_and_smart() -> None:
+def test_framing_mode_accepts_pad_smart_and_blur() -> None:
     assert JobOptions(framingMode="pad").framingMode == "pad"
     assert JobOptions(framingMode="smart").framingMode == "smart"
+    assert JobOptions(framingMode="blur").framingMode == "blur"
 
 
 def test_framing_mode_defaults_to_none_for_backward_compatibility() -> None:
@@ -93,7 +94,7 @@ def test_framing_mode_defaults_to_none_for_backward_compatibility() -> None:
 
 
 def test_framing_mode_rejects_unknown_values() -> None:
-    for value in ("blur", "crop", "", "SMART"):
+    for value in ("blur_fill", "crop", "", "SMART"):
         with pytest.raises(ValidationError):
             JobOptions(framingMode=value)
 

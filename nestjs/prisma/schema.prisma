@@ -36,6 +36,7 @@ enum JobStage {
 enum FramingMode {
   pad
   smart
+  blur
 }
 
 enum ClipTemplate {
